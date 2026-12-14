@@ -903,6 +903,15 @@ def main() -> None:
     if here not in sys.path:
         sys.path.insert(0, here)
 
+    # 浏览器与调试端口一律直连，不走代理：Chrome 已带 --no-proxy-server，但
+    # Playwright 连 CDP 时会读取这些环境变量，本地 127.0.0.1:9133 会被送进
+    # 过期代理（实测 ECONNREFUSED 127.0.0.1:7897），导致页面停在 about:blank。
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "http_proxy", "https_proxy", "all_proxy"):
+        os.environ.pop(var, None)
+    os.environ["NO_PROXY"] = "*"
+    os.environ["no_proxy"] = "*"
+
     emit({"event": "ready", "data": {"pid": os.getpid()}})
     for raw in sys.stdin:
         raw = raw.strip()
