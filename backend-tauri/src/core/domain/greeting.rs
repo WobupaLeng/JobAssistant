@@ -1,26 +1,12 @@
 //! 打招呼语的生成：给某个岗位写一句发给 HR 的话。
-//!
-//! 两条数据来源：
-//! 1. 用户在「配置 → 打招呼」里写的提示词——决定语气、长度、强调什么；
-//! 2. 岗位本身（标题 / 公司 / 薪资 / 经验 / JD）。
-//!
-//! 再叠加「我掌握的技能」：优先用与岗位 JD 真重合的那几项，保证话术是这个岗位
-//! 看得懂的，而不是一份通用模板。
-//!
-//! **大模型不是必需**。没配 key、网络失败、返回空内容时一律退回规则话术，
-//! 并在 `note` 里写明原因——界面上留白比降级更糟（用户不知道是没生成还是还没点）。
-//!
-//! 与 `greeting.py` 的对应关系：本模块是它 214 行的 Rust 平移，改动处都在注释里
-//! 标了「与 Python 不同」。平移它的理由不是"重写癖"，而是老版把这些规则埋在
-//! FastAPI 路由函数里，无法单测；现在 `matched_skills` / `rule_greeting` 全是纯函数。
+//! 两条数据来源：用户提示词（语气/长度/强调）与岗位本身；再叠加「我掌握的技能」——优先用与岗位 JD 真重合的那几项，保证话术是这个岗位看得懂的，而不是通用模板。
+//! **大模型不是必需**：没配 key、网络失败、空内容一律退回规则话术并在 `note` 写明原因——界面上留白比降级更糟。
 
 use crate::core::domain::scoring_llm::{LlmClient, LlmError};
 use crate::core::domain::job::Job;
 
 /// 默认提示词：用户不改也能直接生成。
-///
-/// 第 2 条是硬约束而非风格建议：早先只写「说最匹配的 2~3 项技能」，模型就把
-/// **岗位 JD 里的技术**说成求职者会的（事实错误），问一次「你会 K8s 吗」就露馅。
+/// 第 2 条是硬约束而非风格建议：技能只能说清单里的——把 JD 里的技术说成求职者会的是事实错误。
 pub const DEFAULT_PROMPT: &str = "你是求职者的助理，要根据岗位 JD 帮他写一句发给 HR 的打招呼消息。\n\
 要求：\n\
 1. 技能**只能**从「你确实会的技能」里挑 2~3 项，优先挑与岗位要求有交集的那几项；\
@@ -33,9 +19,7 @@ pub const DEFAULT_PROMPT: &str = "你是求职者的助理，要根据岗位 JD 
 6. 控制在 60~120 字，一到两句话，不要分点、不要换行、不要加称呼以外的废话；\n\
 7. 直接输出消息正文，不要任何解释、前缀、引号或 markdown。";
 
-/// 常见技能词表：用于在「我的技能一个都没命中」时，从 JD 里捞出岗位在意什么。
-///
-/// 顺序即优先级——`matched_skills` 的兜底分支按这个顺序取前几个。
+/// 常见技能词表：供 `job_skill_words` 从 JD 里捞出岗位要求的技术词（只当「岗位要求」，不当成「我会的」）。
 const SKILL_WORDS: &[&str] = &[
     "Java",
     "Python",
@@ -124,9 +108,7 @@ pub struct Greeting {
 }
 
 /// 生成话术所需的「我是谁」。
-///
-/// 不从 `DEFAULT_PROFILE` 直接读：那份画像是编译期常量，用户在配置里手填的
-/// 技能与年限必须能覆盖它，否则「配置 → 技能」这个输入框就成了摆设。
+/// 不从 `DEFAULT_PROFILE` 直接读：那份画像是编译期常量，用户在配置里手填的技能与年限必须能覆盖它，否则「配置 → 技能」这个输入框就成了摆设。
 #[derive(Debug, Clone, Default)]
 pub struct GreetingProfile {
     /// 工作年限（用于话术里的「有 N 年经验」）
@@ -139,6 +121,8 @@ pub struct GreetingProfile {
     pub core_skills: Vec<String>,
     /// 画像自带的加分技能（`DEFAULT_PROFILE.bonus_skills`）
     pub bonus_skills: Vec<String>,
+    /// 本地简历正文（已由 infra 读取并截断）；仅作大模型提示词的补充上下文，为空表示未配置或读取失败（降级为旧逻辑）。
+    pub resume: Option<String>,
 }
 
 impl GreetingProfile {
@@ -160,10 +144,7 @@ impl GreetingProfile {
     }
 }
 
-/// `years` 为 0 时的说法。
-///
-/// 与 Python 不同：老版直接 `f"有{years}年经验"`，画像年限为空时会写出
-/// 「有 0 年经验」这种自曝短板的话术。这里整段去掉。
+/// `years` 为 0 时整段去掉：不写出「有 0 年经验」这种自曝短板的话术。
 fn years_phrase(years: u32) -> String {
     if years == 0 {
         String::new()
@@ -173,9 +154,7 @@ fn years_phrase(years: u32) -> String {
 }
 
 /// 技能词表里常见的同义写法。
-///
-/// 只在 `matched_skills` 里用：用户写「Spring Cloud」、JD 写「SpringCloud」，
-/// 或者反过来，都应当算命中。**不参与提示词**，只用来判断「JD 提没提这一项」。
+/// 只在 `matched_skills` 里用：用户写「Spring Cloud」、JD 写「SpringCloud」都算命中。**不参与提示词**，只用来判断「JD 提没提这一项」。
 const SKILL_ALIASES: &[(&str, &[&str])] = &[
     ("spring cloud", &["springcloud", "spring-cloud", "微服务框架"]),
     ("spring boot", &["springboot", "spring-boot"]),
@@ -211,15 +190,8 @@ const SKILL_ALIASES: &[(&str, &[&str])] = &[
 ];
 
 /// 判断 JD 里有没有提到某一项技能。
-///
-/// 规则（按序，任一命中也算）：
-/// 1. 归一化后字面包含（去掉空白、转小写）；
-/// 2. 拆斜杠后的每一段都出现（用户写 `Linux/Docker/Git` 且 JD 里三样都有）；
-/// 3. 斜杠段至少一半出现（用户把几项写成一个组合时常见的写法）；
-/// 4. 同义词命中（`SKILL_ALIASES`）。
-///
-/// **不再往返回里塞 JD 里的通用词**——那会把「岗位要什么」当成「我会什么」，
-/// 提示词里写成「匹配上的技能」后模型就会替你吹牛（见 `matched_skills` 注释）。
+/// 规则（按序，任一命中也算）：1 归一化后字面包含；2 拆斜杠后每段都出现；3 斜杠段至少一半出现；4 同义词命中（`SKILL_ALIASES`）。
+/// 只判断命中；**不许**往「我的技能」里塞 JD 通用词——那会把「岗位要什么」当成「我会什么」（见 `matched_skills`）。
 pub fn skill_hits(blob_lower: &str, skill: &str) -> bool {
     let s = normalize(skill);
     if s.is_empty() {
@@ -273,11 +245,7 @@ fn normalize(s: &str) -> String {
 }
 
 /// 岗位 JD 里和我技能重合的部分（按我的技能顺序取，便于话术自然），**只用我自己的写法**。
-///
-/// 这里曾经在「一个都没命中」时退回 [`SKILL_WORDS`]，从 JD 里捞出岗位在乎的技术。
-/// 那等于把「岗位要什么」当成「我会什么」写进提示词（「匹配上的技能：K8s、高并发」），
-/// 模型据此替你宣称熟悉这些技术——这是事实错误，不是措辞问题。
-/// 现在只做退一步的事：返回我的技能里最靠前的几项（不假装它们命中了 JD）。
+/// 一个都没命中时只返回我的技能里最靠前的几项（不假装它们命中了 JD）；**不许**从 JD 捞通用词充数——那是事实错误。
 pub fn matched_skills(job: &Job, profile: &GreetingProfile) -> Vec<String> {
     let mine = profile.all_skills();
     let blob = skill_blob(job);
@@ -336,10 +304,7 @@ pub fn build_prompt(user_prompt: Option<&str>, job: &Job, profile: &GreetingProf
 }
 
 /// 带「HR 刚说的话」的版本：用于「根据 HR 回复生成一句话」。
-///
-/// `reply` 为空等价于 [`build_prompt`]。有回复时在事实里加一段「HR 刚说的话」，
-/// system 末尾再补一条针对性的约束——用户自定义提示词时也要带上，
-/// 否则用户写「活泼一点」就会把默认约束整段顶掉，模型又开始自由发挥。
+/// `reply` 为空等价于 [`build_prompt`]；有回复时在事实里加「HR 刚说的话」，system 末尾再补针对性约束（用户自定义提示词时也要带上，否则会把默认约束整段顶掉）。
 pub fn build_prompt_with(
     user_prompt: Option<&str>,
     job: &Job,
@@ -399,6 +364,11 @@ pub fn build_prompt_with(
         "岗位标题：{}",
         job.title.clone().unwrap_or_default()
     ));
+    if let Some(resume) = profile.resume.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        facts.push(format!(
+            "我的简历摘要（补充背景，仅供参考；技能仍以上面清单为准）：\n{resume}"
+        ));
+    }
     facts.push(format!("公司：{}", job.company.clone().unwrap_or_default()));
     facts.push(format!(
         "薪资：{}",
@@ -500,9 +470,7 @@ pub fn rule_greeting_with(job: &Job, profile: &GreetingProfile, reply: &str) -> 
 }
 
 /// 把「空内容」翻译成人能看懂的失败原因。
-///
-/// 尤其是推理型模型的思考挤占预算：实测 max_tokens=400 时
-/// `reasoning_tokens` 可以正好等于 400，content 为空、finish_reason=length。
+/// 尤其是推理型模型的思考挤占预算：实测 max_tokens=400 时 `reasoning_tokens` 可以正好等于 400，content 为空、finish_reason=length。
 pub fn empty_content_reason(finish: &str) -> String {
     if finish == "length" {
         return "大模型返回了空内容（输出预算被思考过程耗尽；可在设置里换非推理模型，或调大最大输出）"
@@ -517,15 +485,11 @@ pub struct GreetingOutcome {
 }
 
 /// 输出预算的两档尝试。
-///
-/// 推理型模型会先写 reasoning_content，思考 token 也算进 max_tokens。原来给 400 时
-/// 思考就吃光了整个预算 → content 为空、finish=length。先给 1200，仍被截断再加到 3000。
+/// 推理型模型先写 reasoning_content 且思考 token 也算进 max_tokens：给 400 时思考吃光整个预算 → content 为空、finish=length。先给 1200，仍被截断再加到 3000。
 const BUDGETS: [u32; 2] = [1200, 3000];
 
 /// 用大模型写一句话术；失败一律降级到规则话术并给出原因。
-///
-/// `llm` 为 `None` 表示没配 key——这时**不报错**，直接走规则话术，
-/// 因为「没配大模型」是合法状态，不是故障。
+/// `llm` 为 `None` 表示没配 key——这时**不报错**直接走规则话术，「没配大模型」是合法状态不是故障。
 pub fn write_greeting(
     llm: Option<&dyn LlmClient>,
     user_prompt: Option<&str>,
@@ -575,8 +539,7 @@ pub fn write_greeting_with(
                     break;
                 }
             }
-            // 模型回了但正文空：`Unparsable` 带 finish_reason。
-            // 若被预算截断就换更大预算再试一次，否则重试无意义。
+            // 模型回了但正文空：被预算截断就换更大预算再试一次，否则重试无意义。
             Err(LlmError::Unparsable { finish_reason, .. }) => {
                 last_finish = finish_reason;
                 if last_finish != "length" {
@@ -609,8 +572,7 @@ pub fn write_greeting_with(
 mod tests {
     use super::*;
 
-    /// 造一个最小岗位。只有标题/公司/JD 参与话术，其余留空，
-    /// 免得每个用例都写 30 行字段。
+    /// 造一个最小岗位。只有标题/公司/JD 参与话术，其余留空。
     fn job(title: &str, jd: &str) -> Job {
         Job {
             job_id: "j1".into(),
@@ -634,6 +596,7 @@ mod tests {
             skills: vec!["Java".into(), "Spring Boot".into(), "MySQL".into()],
             core_skills: vec!["Redis".into()],
             bonus_skills: vec![],
+            resume: None,
         }
     }
 
@@ -660,10 +623,7 @@ mod tests {
         assert!(m.contains(&"Redis".to_string()));
     }
 
-    /// 一个都不命中时**不许**把 JD 里的技术说成「我的技能」：只能从我的技能里挑。
-    ///
-    /// 这条是事实正确性约束：早先兜底返回 JD 出现过的通用词（K8s、高并发…），
-    /// 提示词再写成「与该岗位匹配上的技能」，模型就替你宣称会这些技术。
+    /// 一个都不命中时**不许**把 JD 里的技术说成「我的技能」：早先兜底返回 JD 通用词，模型就替你宣称会这些技术。
     #[test]
     fn matched_skills_never_borrows_jd_words() {
         let p = GreetingProfile {
@@ -678,8 +638,7 @@ mod tests {
         assert!(m.iter().all(|s| s == "COBOL"));
     }
 
-    /// 组合写法与别名：用户按人写「Spring Boot/Cloud」「Linux/Docker/Git」，
-    /// JD 写「SpringCloud」也能命中——纯字符串包含永远命不中，这正是话术跑偏的根因。
+    /// 组合写法与别名：JD 写「SpringCloud」也能命中用户写的「Spring Boot/Cloud」——纯字符串包含永远命不中。
     #[test]
     fn matched_skills_understands_aliases_and_slash_groups() {
         let p = GreetingProfile {

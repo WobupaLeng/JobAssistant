@@ -1,7 +1,5 @@
 //! 岗位实体与存储端口（SPEC-002 第 4 节分层铁律）。
-//!
-//! 本模块只定义**数据结构与 trait**，不依赖 `rusqlite`。
-//! 具体 SQLite 实现在 `crate::core::infra::sqlite`，这样领域规则可以脱离数据库测试。
+//! 本模块只定义**数据结构与 trait**，不依赖 `rusqlite`；具体 SQLite 实现在 `crate::core::infra::sqlite`，领域规则可脱离数据库测试。
 
 use serde::{Deserialize, Serialize};
 
@@ -55,9 +53,7 @@ impl ScoreSource {
 }
 
 /// 一条岗位记录。字段与 `job_queue` 表逐一对应。
-///
-/// 大量 `Option` 是有意为之：Boss 的列表页字段经常缺失，
-/// 用空串代替 `None` 会让「没拿到」和「拿到了空值」无法区分。
+/// 大量 `Option` 是有意为之：Boss 列表页字段经常缺失，用空串代替 `None` 会让「没拿到」和「拿到了空值」无法区分。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Job {
     pub job_id: String,
@@ -107,9 +103,7 @@ impl Job {
 }
 
 /// 存储端口：domain 只依赖这组方法签名。
-///
-/// 用 trait 而不是直接调 SQLite，是为了让领域规则能在无数据库的环境下测试，
-/// 也是 SPEC-002 第 4 节「domain 不得依赖 rusqlite」的落地方式。
+/// 用 trait 而不是直接调 SQLite：领域规则能在无数据库环境下测试，也是 SPEC-002 第 4 节「domain 不得依赖 rusqlite」的落地方式。
 pub trait JobStore {
     type Error: std::fmt::Display;
 
@@ -123,12 +117,7 @@ pub trait JobStore {
     fn list_jobs(&self, query: &JobQuery) -> Result<Vec<Job>, Self::Error>;
 
     /// 按 `job_id` 升序取一页岗位，用于全量重算（SPEC-002 第 3.3 节）。
-    ///
-    /// 与 [`Self::list_jobs`] 的区别是**排序键固定**：重算靠游标翻页，
-    /// 若按 `match_score` 排序，写回分数会让后续页的边界漂移，同一条可能被算两次
-    /// 或多条被跳过。这里不做任何过滤——被排除的岗位也要重算，
-    /// 否则用户「排除后又想看」时会看到旧口径的分数。
-    ///
+    /// 排序键**固定为 job_id 升序**（红线）：重算靠游标翻页，按 match_score 排序时写回分数会让后续页边界漂移，同一条被算两次或被跳过且无任何报错。不做任何过滤——被排除的岗位也要重算，否则「排除后又想看」会看到旧口径分数。
     /// `after` 为上一页最后一条的 `job_id`（不含）；`limit` 至少为 1。
     fn list_scored_ids(
         &self,
@@ -146,9 +135,7 @@ pub trait JobStore {
     ) -> Result<(), Self::Error>;
 
     /// 记录一条过滤决策（不带分量的写入口）。
-    ///
-    /// 保留这个签名是为了让既有实现（内存桩、只记文本的调用方）不必改；
-    /// 需要把「旧分 → 新分」真正落成列的调用方走 [`Self::log_score_change`]。
+    /// 保留签名让既有实现（内存桩、只记文本调用方）不必改；需要落「旧分 → 新分」列的走 [`Self::log_score_change`]。
     fn log_decision(
         &self,
         platform: &str,
@@ -158,14 +145,8 @@ pub trait JobStore {
     ) -> Result<(), Self::Error>;
 
     /// 记录一条**带分数**的决策（`jd_decisions.old_score` / `new_score` 两列）。
-    ///
-    /// 为什么两列要真写：前端此前只能从 `reason` 文本里用正则抠「a → b」，
-    /// 那是把展示格式当数据源——改一个字（加个单位、换个箭头）就全抠不出来，
-    /// 界面上「分数变化」整列变成 `—`。列存在（`schema::DECISION_UPGRADE_COLUMNS`）
-    /// 就该写进去。
-    ///
-    /// 默认实现退回纯文本的 [`Self::log_decision`]：内存桩不必为此多加字段，
-    /// 但对端**无法**读到两列。真实实现（`infra::sqlite`）必须覆盖。
+    /// 两列必须真写：前端此前只能从 reason 文本用正则抠「a → b」——把展示格式当数据源，改一个字就全抠不出来，界面「分数变化」整列变 `—`。列存在就该写进去。
+    /// 默认实现退回纯文本 [`Self::log_decision`]（内存桩不必加字段，但对端读不到两列）；真实实现（`infra::sqlite`）必须覆盖。
     fn log_score_change(
         &self,
         platform: &str,
@@ -182,14 +163,8 @@ pub trait JobStore {
 }
 
 /// 敏感库（`sensitive_jobs`）的读端口。
-///
-/// 存在的意义是**省掉详情页**：抓取时每条详情要 3~6 秒，而「这条岗位之前
-/// 已经判过」这个结论在卡片阶段就能拿到（卡片上就有 `company` + `title`）。
-/// 先查这里、命中就跳过详情页，是抓取链路里性价比最高的一步。
-///
-/// 语义对齐 `backend/app/store.py:432 sensitive_hit` 与 `:446 sensitive_company_hit`：
-/// 键是「平台 + 公司 + 岗位名」，**不含 job_id**——Boss 的岗位重新发布后
-/// `job_id` 会变，但公司与岗位名不变，按 job_id 查不出这种重复。
+/// 存在的意义是**省掉详情页**：每条详情要 3~6 秒，「这条岗位已判过」在卡片阶段就能拿到（卡片上有 company + title），命中就跳过详情页。
+/// 键是「平台 + 公司 + 岗位名」，**不含 job_id**：Boss 岗位重新发布后 job_id 会变但公司与岗位名不变，按 job_id 查不出这种重复（语义对齐 backend/app/store.py:432/:446）。
 pub trait SensitiveStore {
     /// 命中的原因（写进日志给用户看）。`None` 表示没命中。
     type Error: std::fmt::Display;
@@ -249,9 +224,7 @@ impl SensitiveKind {
 }
 
 /// 待写入敏感库的一条记录。
-///
-/// 用借用切片而不是 `String`，是为了让抓取线程不必为每条岗位克隆一遍文本
-/// （一次运行最多上百条，字段还都挺长）。
+/// 用借用切片而不是 `String`：抓取线程不必为每条岗位克隆一遍文本（一次运行最多上百条，字段还都挺长）。
 #[derive(Debug, Clone)]
 pub struct SensitiveEntry<'a> {
     pub platform: &'a str,
@@ -274,10 +247,7 @@ pub struct JobQuery {
     /// 是否包含被排除的岗位
     pub include_rejected: bool,
     /// 只看被排除的岗位（列表页「不投递」页签）。
-    ///
-    /// **优先级高于 [`Self::include_rejected`]**：两者同时为真时按
-    /// 「只要否决」拼条件，否则 `include_rejected=true` 会把正常的岗位也带进来，
-    /// 页签计数与列表内容就会自相矛盾。默认 false，老调用方行为不变。
+    /// **优先级高于 [`Self::include_rejected`]**：同真时按「只要否决」拼条件，否则 include_rejected=true 会把正常岗位也带进来，页签计数与列表自相矛盾。默认 false，老调用方行为不变。
     pub rejected_only: bool,
     pub limit: u32,
     pub offset: u32,
@@ -288,13 +258,8 @@ pub struct JobQuery {
 
 impl JobQuery {
     /// 三个状态页签的查询条件（列表「未投递 / 已投递 / 不投递」）。
-    ///
-    /// 抽成构造器而**不是**在命令层三处手拼：页签条件一旦两处各写一份
-    /// （列表一处、计数一处），「未投递 0」而列表里有 12 条的矛盾必然出现。
-    ///
-    /// - `pending`：未被否决 + status 为 pending（含历史 NULL status）
-    /// - `delivered`：status = delivered，**不看**否决位（已投递是既成事实）
-    /// - `rejected`：只看否决位
+    /// 抽成构造器而不是命令层三处手拼：页签条件两处各写一份，「未投递 0」而列表里有 12 条的矛盾必然出现。
+    /// `pending`：未被否决 + status pending（含历史 NULL）；`delivered`：status = delivered **不看**否决位（已投递是既成事实）；`rejected`：只看否决位。
     pub fn for_tab(tab: &str) -> Self {
         match tab {
             "delivered" => JobQuery {
@@ -327,9 +292,7 @@ pub struct JobTabCounts {
 }
 
 /// 排序字段白名单。
-///
-/// 用枚举而不是裸字符串，是因为排序字段会拼进 SQL：
-/// 用户可传的字符串一旦直接拼接就是注入面。
+/// 用枚举而不是裸字符串：排序字段会拼进 SQL，用户可传的字符串直接拼接就是注入面。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SortField {
     #[default]
@@ -341,17 +304,8 @@ pub enum SortField {
 }
 
 /// 薪资下限的 SQL 表达式（单位统一成 K）。
-///
-/// `salary` 列存的是 `"20-35K"` / `"35-65K·15薪"` / `"2.5-4万"` 这类文本。
-/// 旧实现用 `substr(salary,1,3)` 取前 3 位，于是 `"35-65K"` 被当成 35、
-/// `"1-2万"` 被当成 1 —— 排序结果错乱。这里按单位抽数值：
-/// 「万」乘以 10 换算成 K。
-///
-/// **未知薪资（面议/空）返回 NULL**。注意 SQLite 的 NULL 排序规则与
-/// PostgreSQL/MySQL 默认**相反**：`ORDER BY x ASC` 时 NULL 排**最前**，
-/// DESC 时排最后（实测见 `.tmp-test/probe_salary.py`）。所以不能只靠
-/// NULL 语义，排序时必须再加一列「是否无薪资」把 NULL 强制压到末尾，
-/// 见 [`SALARY_UNKNOWN_RANK_EXPR`]。
+/// `salary` 列存 `"20-35K"` / `"2.5-4万"` 这类文本，旧实现 `substr(salary,1,3)` 把 `"35-65K"` 当 35、`"1-2万"` 当 1，排序错乱；这里按单位抽数值，「万」×10 换 K。
+/// **未知薪资（面议/空）返回 NULL**：SQLite 的 NULL 排序与 PG/MySQL 相反——`ORDER BY x ASC` 时 NULL 排最前；不能只靠 NULL 语义，必须再加一列「是否无薪资」把 NULL 强制压到末尾，见 [`SALARY_UNKNOWN_RANK_EXPR`]。
 pub const SALARY_K_EXPR: &str = "CASE \
      WHEN salary IS NULL OR TRIM(salary) = '' OR salary LIKE '%面议%' THEN NULL \
      WHEN salary LIKE '%万%' THEN \
@@ -361,10 +315,7 @@ pub const SALARY_K_EXPR: &str = "CASE \
      END";
 
 /// 「无薪资」标记位：面议/空值算 1，有薪资算 0。
-///
-/// 排序时它**永远 ASC 且永远是第一排序键**，于是无论用户选升序还是降序，
-/// 「面议」「薪资未填」的岗位都被压到列表末尾——用户按薪资排序时想看的是
-/// 真实数字，而不是一群没有数字的岗位占据榜首。
+/// 排序时它**永远 ASC 且永远是第一排序键**：无论用户选升序还是降序，面议/未填薪资的岗位都被压到列表末尾——用户按薪资排序想看的是真实数字。
 pub const SALARY_UNKNOWN_RANK_EXPR: &str = "CASE \
      WHEN salary IS NULL OR TRIM(salary) = '' OR salary LIKE '%面议%' THEN 1 \
      ELSE 0 END";
@@ -381,10 +332,7 @@ impl SortField {
     }
 
     /// 解析前端传来的排序键（旧版 `web/src/api.ts` 的 `sort` 取值）。
-    ///
-    /// 与 [`Self::parse`] 的差别只有一处：旧版把「按时间」叫 **`time`**，
-    /// 新版内部叫 `created`。不认 `time` 的话用户选「时间」会被静默降级成
-    /// 按分数排——界面上排序按钮亮了，列表顺序却没动。
+    /// 与 [`Self::parse`] 的差别只有一处：旧版把「按时间」叫 **`time`**，新版内部叫 `created`——不认 `time` 用户选「时间」会静默降级成按分数排，排序按钮亮了列表却没动。
     pub fn parse(s: &str) -> Self {
         match s {
             "time" | "created" | "created_at" => SortField::Created,
@@ -405,9 +353,7 @@ impl SortField {
     }
 
     /// 是否为「表达式排序」而非裸列排序。
-    ///
-    /// 表达式排序时 `list_jobs` 要额外按 `job_id` 兜底，否则同薪资的岗位
-    /// 在不同页之间顺序不定，翻页会重复或漏掉记录。
+    /// 表达式排序时 `list_jobs` 要额外按 `job_id` 兜底，否则同薪资岗位在不同页之间顺序不定，翻页会重复或漏记录。
     pub fn is_expression(self) -> bool {
         matches!(self, SortField::Salary)
     }

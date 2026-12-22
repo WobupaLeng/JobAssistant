@@ -1,12 +1,6 @@
 //! 配置页命令层：读全量配置 / 只提交 diff / 改上下限。
-//!
-//! **职责边界**（AGENTS.md 2.2）：本模块只做「收参数 → 调 core → 错误转字符串」。
-//! 哪些键可以写、默认值是多少、密钥怎么掩码、上下限怎么校验，全部在
-//! [`crate::core::domain::app_config`]；这里一行业务规则都不写。
-//!
-//! **安全红线**（AGENTS.md 2.5）：`api_key` **严禁**明文回传。前端只拿到
-//! `api_key_hint`（`****abcd`）与 `has_key`，足以渲染「已配置」状态，
-//! 不足以泄漏密钥——即便 WebView 被调试工具接管也一样。
+//! 职责边界（AGENTS.md 2.2）：只做「收参数 → 调 core → 错误转字符串」——哪些键可写、默认值、密钥掩码、上下限校验全在 [`crate::core::domain::app_config`]，这里一行业务规则都不写。
+//! 安全红线（AGENTS.md 2.5）：`api_key` **严禁**明文回传，前端只拿 `api_key_hint`（`****abcd`）与 `has_key`，即便 WebView 被调试工具接管也不泄漏。
 
 use crate::commands_db::{
     build_llm_client_with_temperature, store_err, store_handle, with_store, CmdResult, LlmState,
@@ -30,10 +24,7 @@ use serde::Serialize;
 type Cfg = dyn ConfigStore<Error = StoreError>;
 
 /// `get_app_config` 的回执。
-///
-/// 字段与旧版 `web/src/api.ts` 的 `Config` 同名项一一对应，前端可直接映射；
-/// `api_key_hint` / `has_key` / `max_jd` / `min_score` / `score_max` 是配置页要用的
-/// 派生值——全部由 Rust 算好，前端不必再猜（尤其不得自己猜满分）。
+/// 字段与旧版 `web/src/api.ts` 的 `Config` 同名项一一对应；`api_key_hint` / `has_key` / `max_jd` / `min_score` / `score_max` 等派生值由 Rust 算好，前端不必再猜（尤其不得自己猜满分）。
 #[derive(Debug, Serialize)]
 pub struct AppConfigReply {
     pub base_url: String,
@@ -64,16 +55,12 @@ pub struct AppConfigReply {
     pub tokens_greet: i64,
     pub tokens_score: i64,
     /// 抓取筛选面板上次用过的条件（`scrape_defaults.*` 聚合）。
-    ///
-    /// 一个都没配过时是 `{}`（不是 `null`）：前端可直接当对象展开，
-    /// 不必到处判空。**这是新增字段，旧的 23 个字段一个都没动。**
+    /// 一个都没配过时是 `{}`（不是 `null`），前端可直接当对象展开；新增字段，旧的 23 个字段一个都没动。
     pub scrape_defaults: serde_json::Value,
 }
 
 /// 一次 `config_pairs()` 读全部键，再在内存里取值。
-///
-/// 不用 18 次 `get_config`：配置页每次打开都会调它，18 条查询会各自抢一次
-/// 连接锁，正好和后台抓取入库撞上。
+/// 不用 18 次 `get_config`：配置页每次打开都会调它，18 条查询各自抢一次连接锁，正好和后台抓取入库撞上。
 pub fn read_config(store: &Cfg, data_dir: &str) -> Result<AppConfigReply, String> {
     let pairs = store.config_pairs().map_err(store_err)?;
     let get = |key: &str, dflt: &str| -> String {
@@ -151,9 +138,7 @@ pub fn read_config(store: &Cfg, data_dir: &str) -> Result<AppConfigReply, String
 }
 
 /// 应用路径状态：`setup` 阶段把 `app_local_data_dir()` 塞进来，命令层只读。
-///
-/// 不让 UI 自己拼 `%LOCALAPPDATA%\ai-job-assistant`：打包态与开发态的
-/// 标识符不同，拼错了用户看到的是一份「空库的真实路径」。
+/// 不让 UI 自己拼 `%LOCALAPPDATA%\ai-job-assistant`：打包态与开发态标识符不同，拼错了用户看到的是一份「空库的真实路径」。
 pub struct AppPaths(pub std::sync::Mutex<Option<std::path::PathBuf>>);
 
 impl AppPaths {
@@ -197,13 +182,8 @@ pub struct SaveConfigReply {
 }
 
 /// 前端只提交 diff：**没出现的键一律不动**。
-///
-/// 这不是优化而是硬要求：配置页若把整份配置（含被掩码成 `****abcd` 的
-/// `api_key`）原样回传，掩码会被当成真密钥写进库，用户下次打分时大模型
-/// 直接 401——而且发生在「保存了一次设置」之后，极难定位。因此：
-/// - 只写 [`WRITABLE_KEYS`] 里的键，`tokens_*` / `min_score` / `data_dir` 一律忽略；
-/// - 字符串以 `****` 开头视为「未修改的掩码」，跳过；
-/// - `null` 表示删除该键。
+/// 硬要求：整份配置原样回传时掩码 `****abcd` 会被当成真密钥写库，下次打分大模型直接 401 且极难定位。
+/// 只写 [`WRITABLE_KEYS`] 里的键（`tokens_*` / `min_score` / `data_dir` 一律忽略）；字符串以 `****` 开头视为「未修改的掩码」跳过；`null` 表示删除该键。
 pub fn apply_patch(store: &Cfg, patch: &serde_json::Value) -> Result<usize, String> {
     let obj = patch
         .as_object()
@@ -232,9 +212,7 @@ pub fn apply_patch(store: &Cfg, patch: &serde_json::Value) -> Result<usize, Stri
 }
 
 /// 保存配置 diff。
-///
-/// 保存后**立即重建大模型客户端**：密钥或模型可能变了，不重建的话用户
-/// 改完密钥必须重启应用才生效，会以为是「保存按钮没反应」。
+/// 保存后**立即重建大模型客户端**：密钥或模型可能变了，不重建的话用户改完密钥必须重启应用才生效，会以为是「保存按钮没反应」。
 #[tauri::command]
 pub fn set_app_config(
     state: tauri::State<'_, StoreState>,
@@ -248,7 +226,7 @@ pub fn set_app_config(
     let client = build_llm_client_with_temperature(&pairs);
     let enabled = client.is_some();
     if let Ok(mut guard) = llm.0.lock() {
-        *guard = client;
+        *guard = client.map(std::sync::Arc::new);
     }
     Ok(SaveConfigReply {
         ok: true,
@@ -266,10 +244,7 @@ pub struct ScrapeDefaultsReply {
 }
 
 /// 抓取默认条件的「只提交 diff」写入。
-///
-/// 语义与 [`apply_patch`] 对齐：**`None` 的字段一律跳过**，不写库也不覆盖已有值。
-/// 键名先过 [`scrape_default_key`] 的白名单再做拼接，白名单外的相对名直接报错
-/// ——静默跳过会让「保存成功但下次打开就没了」变成只有用户能发现的问题。
+/// 语义与 [`apply_patch`] 对齐：**`None` 的字段一律跳过**，不写库也不覆盖已有值；键名先过 [`scrape_default_key`] 白名单，白名单外直接报错——静默跳过会让「保存成功但下次打开就没了」只有用户能发现。
 pub fn write_scrape_defaults(store: &Cfg, args: &ScrapeDefaultsArgs) -> Result<usize, String> {
     let mut saved = 0usize;
     for (rel, value) in args.diffs() {
@@ -283,10 +258,7 @@ pub fn write_scrape_defaults(store: &Cfg, args: &ScrapeDefaultsArgs) -> Result<u
 }
 
 /// 保存抓取筛选面板的默认条件（城市 / 薪资 / … / 成立年限，共 14 项）。
-///
-/// 与 `set_app_config` 分开的理由：这一组值是「下次抓取用哪套条件」，
-/// 键名前缀固定为 `scrape_defaults.`，**不做密钥掩码、不重建大模型客户端**，
-/// 走独立命令既不污染配置页语义，也不让抓取面板的保存触发一次 LLM 客户端重建。
+/// 与 `set_app_config` 分开：这组值是「下次抓取用哪套条件」，键前缀固定 `scrape_defaults.`，不做密钥掩码、不重建大模型客户端——独立命令既不污染配置页语义，也不让面板保存触发 LLM 客户端重建。
 #[tauri::command]
 pub fn set_scrape_defaults(
     state: tauri::State<'_, StoreState>,
@@ -316,9 +288,7 @@ fn read_limits(store: &Cfg) -> LimitValues {
 }
 
 /// 改「有效 JD 上限」与「分值门槛」。
-///
-/// 只传一个也行：旧版状态栏两个输入框各自 onBlur 触发一次。
-/// 校验（0..=500、0..=满分）在 [`resolve_limit`] 里，这里只转发。
+/// 只传一个也行：旧版状态栏两个输入框各自 onBlur 触发一次；校验（0..=500、0..=满分）在 [`resolve_limit`] 里，这里只转发。
 #[tauri::command]
 pub fn set_limit(state: tauri::State<'_, StoreState>, args: LimitArgs) -> CmdResult<LimitReply> {
     with_store(&state, |s| {

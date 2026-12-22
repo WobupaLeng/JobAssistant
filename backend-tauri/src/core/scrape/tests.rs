@@ -1,8 +1,4 @@
-//! `core::scrape` 的单元测试。
-//!
-//! 拆分前这些用例都写在 `scrape.rs` 的 `mod tests` 里；拆分后原样搬来，
-//! 一行断言都没改——子模块拆分的目的正是「行为零变化」，
-//! 测试数字因此必须与拆分前完全一致。
+//! `core::scrape` 的单元测试（自 `scrape.rs` 原样搬来，断言零改动）。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,8 +25,7 @@ fn idle_progress_without_reason_gets_one() {
     assert_eq!(q.finished_reason.as_deref(), Some("已按用户请求停止"));
 }
 
-/// 打包态没有 sidecar.py，只有 `sidecar-dist/jobassistant-sidecar.exe`：
-/// 目录解析必须给一个合成的 `scraper/`，否则启动在解析阶段就失败。
+/// 打包态没有 sidecar.py，只有 `sidecar-dist/jobassistant-sidecar.exe`：目录解析必须给合成 `scraper/`。
 #[test]
 fn resolve_script_dir_accepts_bundled_sidecar_layout() {
     let root = std::env::temp_dir().join(format!("aja-bundled-resolve-{}", std::process::id()));
@@ -70,6 +65,7 @@ fn spec() -> ScrapeJobSpec {
         min_score: 70,
         filters: ScrapeFilters::default(),
         rules: ExcludeRules::default(),
+        use_llm: false,
     }
 }
 
@@ -228,8 +224,7 @@ fn plan_does_nothing_without_recorded_spec() {
     );
 }
 
-// 敏感库端口用的是真 `SqliteStore`，这里只核对「写库失败不影响主流程」的
-// 契约：写入即命中，且第二次命中能看到 stored 标记。
+// 敏感库端口用真 `SqliteStore`：核对「写库失败不影响主流程」契约——写入即命中，第二次命中能看到 stored 标记。
 #[test]
 fn sink_and_lookup_share_the_same_store() {
     let store = Arc::new(SqliteStore::open_in_memory().expect("内存库"));
@@ -253,11 +248,7 @@ fn sink_and_lookup_share_the_same_store() {
     assert!(!sink.put(&job).expect("重复入库不报错"));
 }
 
-/// 生产端口必须把决策真的写进 `jd_decisions`。
-///
-/// 这是本次修复的落点：`make_sink` 早先只实现了 `put` / `remember`，
-/// `IngestPort::record` 走默认空实现，于是决策日志在生产上**一条都没有**，
-/// 界面只剩 `rescore` 那一档有内容。
+/// 生产端口必须把决策真的写进 `jd_decisions`（此前 `IngestPort::record` 走默认空实现，生产决策日志一条都没有）。
 #[test]
 fn sink_writes_decisions_into_the_store() {
     use crate::core::domain::store_ports::DecisionStore;

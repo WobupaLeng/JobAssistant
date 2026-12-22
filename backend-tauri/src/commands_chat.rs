@@ -1,33 +1,6 @@
-//! Boss 聊天命令层。
-//!
-//! 这一层的职责只有三件：**拿会话句柄 → 发命令 → 把回执转成前端结构**。
-//! 业务判定（谁发的、能不能发简历）全在 `scraper/chat.py`，不在这里重写——
-//! 命令层写业务规则正是重写前 `main.py` 40 处全局可变状态的老路（AGENTS.md 2.3）。
-//!
-//! ## 为什么不复用 `SessionUpdate` 事件流
-//!
-//! 聊天是**请求/应答**：前端点一下必须立刻拿到结果或错误。抓取那种「发完就不管、
-//! 进度靠事件流推」的模型套不上来。所以这里用 `SidecarSession::request`，
-//! 它会在 `core/src/sidecar/process.rs` 的在途表里等同一个 `id` 的回执。
-//!
-//! ## 为什么先克隆句柄再还锁
-//!
-//! 一次聊天可能要等几十秒（页面加载 + 接口返回）。如果全程占着
-//! `Mutex<Option<SidecarSession>>`，界面上的 `scrape_progress` 轮询会被饿死，
-//! 表现为「抓取中」的数字突然不动。所以：加锁 → 克隆句柄 → **立刻释放锁**
-//! → 在锁外等回执。
-//!
-//! ## 为什么这个文件里等回执的命令全是 `async`
-//!
-//! 同步 `#[tauri::command]` 由 Tauri **在主线程上执行**（`Webview::on_message`
-//! → `Window::manager` 都是 `run_on_main_thread`）。主线程上的
-//! `rx.recv_timeout(timeout)` 会把 WebView2 的消息泵一起按停，最长 `CHAT_TIMEOUT`
-//! 也就是 90 秒——窗口拖不动、按钮点不动、日志不滚，用户看到的就是「程序无响应」。
-//! 改成 `async` 之后 Tauri 把它派到异步运行时的工作线程上，主线程只负责收发，
-//! 等回执期间界面照常可点可拖。
-//!
-//! 剩下的限制是 sidecar 自己的单车道（`_chat_q`）：第二条聊天命令会排队等第一条，
-//! 但**排队发生在后台线程，不耽误界面**。纯本地读库的命令（`*_local`）保持同步。
+//! Boss 聊天命令层：**拿会话句柄 → 发命令 → 把回执转成前端结构**。业务判定全在 `scraper/chat.py`，命令层写业务规则正是重写前 main.py 40 处全局可变状态的老路。
+//! 不复用 `SessionUpdate` 事件流：聊天是**请求/应答**，前端点一下必须立刻拿到结果，用 `SidecarSession::request` 在在途表里等同一 id 的回执；先克隆句柄再还锁——聊天可能等几十秒，全程占锁会饿死 scrape_progress 轮询。
+//! 等回执的命令全是 `async`：同步命令由 Tauri 在主线程执行，`recv_timeout` 最长 90 秒会把 WebView2 消息泵按停（「程序无响应」）；sidecar 单车道排队发生在后台线程不耽误界面，`*_local` 纯读库保持同步。
 
 use std::time::Duration;
 
@@ -42,9 +15,7 @@ use crate::core::domain::job::{Job, JobStore};
 use crate::core::domain::store_ports::JobAdminStore;
 
 /// 聊天回执的等待上限。
-///
-/// 不设更短：`chat.friends` 会 reload 整个聊天页，网络慢时 15 秒都不够。
-/// 也不设更长：用户点了「发消息」却在 90 秒内毫无反馈，会以为程序死了。
+/// 不设更短：`chat.friends` 会 reload 整个聊天页，网络慢时 15 秒不够；不设更长：90 秒毫无反馈用户会以为程序死了。
 const CHAT_TIMEOUT: Duration = Duration::from_secs(90);
 
 // ---------- 回执结构 ----------
@@ -87,9 +58,7 @@ pub struct OpenReply {
 // ---------- 内部：取句柄并发命令 ----------
 
 /// 拿到一个**已脱离锁**的句柄；没有会话就明确报错。
-///
-/// 返回 `SidecarHandle` 而不是 `SidecarSession`：句柄全是 `Arc`，克隆即用，
-/// 调用方拿到后锁已经还回去了。
+/// 返回 `SidecarHandle` 而不是 `SidecarSession`：句柄全是 `Arc`，克隆即用，调用方拿到后锁已还回。
 pub(crate) fn handle_of(state: &tauri::State<'_, ScrapeState>) -> CmdResult<SidecarHandle> {
     let guard = state.0.lock().map_err(|_| "抓取锁已中毒".to_string())?;
     match guard.as_ref() {
@@ -103,9 +72,7 @@ pub(crate) fn handle_of(state: &tauri::State<'_, ScrapeState>) -> CmdResult<Side
 }
 
 /// 岗位详情页没有「立即沟通」入口：职位已关闭，或已与该 Boss 建过会话。
-///
-/// sidecar 的 `ChatError` 文案带条件说明（「职位可能已关闭，或你已与该 Boss
-/// 建立过会话」），这里只认入口名，不依赖后半句的具体措辞。
+/// sidecar 的 `ChatError` 文案带条件说明，这里只认入口名，不依赖后半句具体措辞。
 pub(crate) fn no_chat_entry(err: &str) -> bool {
     err.contains("立即沟通")
 }
@@ -116,11 +83,8 @@ pub(crate) fn request_chat(
     cmd: &Command,
 ) -> CmdResult<serde_json::Value> {
     handle.request(cmd, CHAT_TIMEOUT).map_err(|e| {
-        // 超时与业务失败要分开说：前者多半是浏览器卡住，后者是「没登录/找不到会话」
-        //
-        // 失败也打到 stderr：界面只能显示一句话，而排查需要完整链条
-        // （哪条命令、sidecar 死前说了什么）。历史上 sidecar 静默崩溃，
-        // 界面上只剩「stdin 已关闭」，谁也接不上话。
+        // 超时与业务失败要分开说：前者多半是浏览器卡住，后者是「没登录/找不到会话」。
+        // 失败也打到 stderr：界面只能显示一句话，排查需要完整链条（哪条命令、sidecar 死前说了什么）——sidecar 曾静默崩溃只剩「stdin 已关闭」。
         eprintln!("[sidecar] {cmd:?} 失败：{e}");
         crate::commands_logs::push("warn", format!("聊天命令失败：{e}"));
         format!("{e}")
@@ -128,9 +92,7 @@ pub(crate) fn request_chat(
 }
 
 /// 把回执里的 `items` 反序列化成目标类型。
-///
-/// 不直接 `serde_json::from_value` 整个 data：sidecar 可能多传字段，
-/// 逐项转换能容错，不会因为一个无关字段让整个列表失败。
+/// 不直接 `serde_json::from_value` 整个 data：sidecar 可能多传字段，逐项转换能容错，不会因一个无关字段让整个列表失败。
 fn items_of<T: for<'de> Deserialize<'de>>(data: &serde_json::Value) -> CmdResult<Vec<T>> {
     let raw = data
         .get("items")
@@ -146,8 +108,7 @@ fn items_of<T: for<'de> Deserialize<'de>>(data: &serde_json::Value) -> CmdResult
 // ---------- 命令 ----------
 
 /// 会话列表（左侧 HR 列表）。
-///
-/// 每次调用都会重新拉一次接口，所以第一次可能比之后几次慢（要 reload 聊天页）。
+/// 每次调用都重新拉一次接口，第一次可能比之后慢（要 reload 聊天页）。
 #[tauri::command]
 pub async fn chat_friends(
     state: tauri::State<'_, ScrapeState>,
@@ -167,17 +128,8 @@ pub async fn chat_friends(
 }
 
 /// 给会话列表补上岗位 id：**只认精确对上的那一条，猜不到就留空**。
-///
-/// Boss 的会话行带 `encryptJobId`，抓取侧入库的 `job_queue.job_id` 就是
-/// `boss:<encryptJobId>`，所以能一对一命中。以前是拿公司名反查（同一家公司常有多个
-/// 岗位，取「已投递优先、否则 id 最小」的那条），于是话术用了别的岗位的 JD、详情抽屉
-/// 开了别的岗位（用户 m00720）。现在按公司名猜这条路已经拆掉：命中不了（岗位从没抓过、
-/// 或老缓存行没有加密 id）就留 `None`，界面照实说「没有关联岗位」。
-///
-/// 这条 id 还有第二个用途：会话 uid 失效时靠它重新点「立即沟通」。
-///
-/// 查库失败与查不到一样处理：补岗位 id 是增强，不该让整个会话列表因为一次
-/// 读库失败而报错。
+/// 会话行带 `encryptJobId`，入库的 `job_queue.job_id` 就是 `boss:<encryptJobId>`，一对一命中。旧版拿公司名反查，同公司多岗位时话术用了别的岗位的 JD——按公司名猜这条路已拆掉，命中不了留 None 照实说「没有关联岗位」。
+/// 这条 id 还有第二个用途：会话 uid 失效时靠它重新点「立即沟通」。查库失败与查不到一样处理：补岗位 id 是增强，不该让整个列表因读库失败报错。
 fn fill_job_ids(store: &tauri::State<'_, crate::commands_db::StoreState>, items: &mut [Friend]) {
     let mut cache: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
@@ -258,11 +210,9 @@ fn friend_to_row(f: &Friend) -> ChatFriendRow {
         last_time: f.last_time.clone(),
         unread: f.unread.unwrap_or(0),
         avatar: f.avatar.clone(),
-        // 判新旧用的时间戳（毫秒）：sidecar 在 `chat.friends` 里给。
-        // 缺省为 `None`（DOM 兜底路径取不到时间），落库时保留库里已有的值。
+        // 判新旧用的时间戳（毫秒）：sidecar 在 chat.friends 里给；缺省 None（DOM 兜底取不到时间），落库时保留库里已有的值。
         last_ts: f.last_ts.filter(|v| *v > 0),
-        // 送达态同样原样落库：界面靠它给会话副行加 `[送达]`/`[已读]`。
-        // `last_status` 为 0 视同没有（Boss 用 0 表示「对方发的」）。
+        // 送达态原样落库：界面靠它加 [送达]/[已读]；last_status 为 0 视同没有（Boss 用 0 表示「对方发的」）。
         last_from_me: f.last_from_me,
         last_status: f.last_status.filter(|v| *v > 0),
     }
@@ -281,8 +231,7 @@ fn row_to_friend(r: &ChatFriendRow) -> Friend {
         last_ts: r.last_ts,
         last_from_me: r.last_from_me,
         last_status: r.last_status,
-        // 缓存表没有这一列：本地回读时拿不到加密 id，也就补不出岗位 id，
-        // 界面按「无关联岗位」处理，等远程刷新那次再补。
+        // 缓存表没有这一列：本地回读拿不到加密 id，补不出岗位 id，界面按「无关联岗位」处理，等远程刷新再补。
         encrypt_job_id: None,
         // 由 `fill_job_ids` 从库里补；缓存表里没有这一列。
         job_id: None,
@@ -300,13 +249,7 @@ fn row_to_message(r: &ChatMessageRow) -> ChatMessage {
 }
 
 /// 为某个岗位在 Boss 上建立会话，返回这条会话的真实 uid。
-///
-/// 用于「还没打过招呼」的岗位：前端在此前根本拿不到 uid（会话列表里没有这一条），
-/// 旧做法是给一个前端自编的占位 uid，点开必然报「找不到这条会话」。
-/// 现在真去岗位页点「立即沟通」，由 Boss 服务端建会话并分配 uid。
-///
-/// 前端拿到 uid 后应把它当作该会话的正式标识：后续 `chat_messages` / `chat_send`
-/// 都用它，并且可以把占位行替换掉。
+/// 用于「还没打过招呼」的岗位：旧做法是前端自编占位 uid，点开必然报「找不到这条会话」；现在真去岗位页点「立即沟通」，由 Boss 服务端建会话并分配 uid，前端拿到后当作该会话的正式标识。
 #[tauri::command]
 pub async fn chat_open(
     state: tauri::State<'_, ScrapeState>,
@@ -387,11 +330,7 @@ fn message_to_row(m: &ChatMessage) -> Option<ChatMessageRow> {
 }
 
 /// 消息已经发出去之后，顺带把岗位标进「已投递」，返回**真正标记成功**的岗位 id。
-///
-/// 三处发消息的命令（`chat_send` / `greet_one` / 将来新增的）都走这里：漏一处就会出现
-/// 「消息发出去了、岗位还在未投递里」的错位（用户报：打招呼后没进已投递列表）。
-///
-/// 不冒泡：消息已经在 Boss 那边了，把「标记失败」当错误会让用户以为没发出去。
+/// 三处发消息的命令（`chat_send` / `greet_one` / 将来新增的）都走这里，漏一处就会出现「消息发出去了、岗位还在未投递里」的错位；不冒泡——消息已在 Boss 那边，把标记失败当错误会让用户以为没发出去。
 pub(crate) fn mark_delivered(
     store: &tauri::State<'_, crate::commands_db::StoreState>,
     job_id: Option<String>,
@@ -416,12 +355,7 @@ pub(crate) fn mark_delivered(
 }
 
 /// 发送一条文本消息。
-///
-/// **这是唯一会真的把内容发出去的命令**。前端必须先让用户确认，不得自动触发。
-///
-/// 可选的 `jobId`：从岗位卡片直接发起对话时带上它，发出去之后**顺带把该岗位
-/// 标记为已投递**（旧版 `chatSend(uid, text, jobId)` 的行为）。标记失败不算
-/// 发送失败——消息已经在 Boss 那边了，回滚没有意义，只在回执里说明。
+/// **这是唯一会真的把内容发出去的命令**，前端必须先让用户确认，不得自动触发。可选 `jobId`：发出去之后顺带把该岗位标记为已投递；标记失败不算发送失败——消息已在 Boss 那边，回滚没有意义，只在回执里说明。
 #[tauri::command]
 pub async fn chat_send(
     state: tauri::State<'_, ScrapeState>,
@@ -499,14 +433,7 @@ pub async fn chat_recall(
 }
 
 /// 把一条会话对应的 JD **补抓**回库（会话行只带岗位标题/薪资，正文在详情页）。
-///
-/// 只服务一种情况：会话行拿到了 `encryptJobId`，但该岗位从没进过抓取队列，于是
-/// 既没有岗位详情也没有 JD，话术只能空写（用户 m00824 的「吴美婷 · 中安瑞智」）。
-///
-/// **对已有岗位零影响**：库里已经有这一条就直接返回它，不重抓、不覆盖、不改状态
-/// （`insert_job` 本身也是 `INSERT OR IGNORE`）。新补的岗位以 `pending` 入库，
-/// 不打分、不投递、不标已读——它就是一条普通岗位，接下来走正常流程。
-///
+/// 只服务一种情况：会话行拿到 `encryptJobId` 但该岗位从没进过抓取队列，既没有详情也没有 JD。**对已有岗位零影响**：库里已有就直接返回，不重抓不覆盖不改状态；新补的以 `pending` 入库，不打分、不投递、不标已读。
 /// `job_id` 接受 `boss:<enc>` 与裸加密 id 两种写法（会话行给的是后者）。
 #[tauri::command]
 pub async fn job_fetch_detail(
@@ -538,11 +465,7 @@ pub async fn job_fetch_detail(
 }
 
 /// 把 sidecar 读到的详情页字段拼成一条 `pending` 岗位。
-///
-/// 只填确定拿到的字段：标题/薪资/JD/URL/公司（公司取自页面 `<title>` 的
-/// 「_<公司>招聘-BOSS直聘」）。地点、经验留空——详情页里这两项的标记随版本变，
-/// 猜错会把错误信息写进库（比空着更糟）。缺 JD 正文视为失败：没有正文的岗位与
-/// 「没有关联岗位」等价，写进去只会让用户以为补成功了。
+/// 只填确定拿到的字段：标题/薪资/JD/URL/公司；地点、经验留空——详情页标记随版本变，猜错会把错误信息写进库。缺 JD 正文视为失败：没有正文的岗位与「没有关联岗位」等价，写进去只会让用户以为补成功。
 pub(crate) fn job_from_detail(job_id: &str, data: &serde_json::Value) -> CmdResult<Job> {
     let text = |key: &str| {
         data.get(key)
@@ -566,10 +489,7 @@ pub(crate) fn job_from_detail(job_id: &str, data: &serde_json::Value) -> CmdResu
 }
 
 /// 读取账号里配置的「求职期望」职位。
-///
-/// 现行版从 Chrome profile 里解 cookie 再发 HTTP（`backend/app/main.py:1241`），
-/// 新版放弃 CDP 后没有必要再碰 cookie 文件：浏览器本来就开着且已登录，
-/// sidecar 直接用上下文发一次请求即可。
+/// 新版放弃 CDP 后不碰 cookie 文件：浏览器本来就开着且已登录，sidecar 直接用上下文发一次请求即可。
 #[tauri::command]
 pub async fn list_expectations(state: tauri::State<'_, ScrapeState>) -> CmdResult<Vec<Expectation>> {
     let handle = handle_of(&state)?;

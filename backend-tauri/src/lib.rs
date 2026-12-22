@@ -1,11 +1,6 @@
-//! Tauri 壳：窗口、毛玻璃、命令注册。
-//!
-//! 目录约定：
-//! - [`core`] 是业务核心（领域规则 / 存储 / sidecar 协议），**不得依赖 `tauri`**；
-//! - `commands_*` 只做「收参数 → 调 core → 错误转字符串」，不含业务规则。
-//!
-//! 分层靠模块边界与 code review 维持，不再有独立 crate 的编译期强制。
-//! 改动 `core/` 时仍然禁止 `use tauri::`——那是 `commands_*` 的职责。
+//! Tauri 壳：窗口、毛玻璃、命令注册。[`core`] 是业务核心（领域规则 / 存储 / sidecar 协议）。
+//! `commands_*` 只做「收参数 → 调 core → 错误转字符串」，不含业务规则。
+//! 分层靠模块边界与 code review 维持（无独立 crate 编译期强制）：`core/` 仍禁止 `use tauri::`。
 
 use crate::core::scoring::{SCORE_MAX, SCORE_MIN_DEFAULT};
 use serde::Serialize;
@@ -25,10 +20,7 @@ mod commands_sensitive;
 pub use commands_db::{LlmState, StoreState};
 pub use commands_scrape::ScrapeState;
 
-/// 打分口径：通过本命令下发给前端，**前端禁止硬编码**这两个值。
-///
-/// SPEC-002 第 3.2 节：同一常量曾散落在 5 处（Python 2 处 + TS 3 处），
-/// 漏改任一处都会产生"门槛 60 分却筛出 6 分岗位"的静默错误。
+/// 打分口径：通过本命令下发给前端，**前端禁止硬编码**这两个值（口径曾散落 5 处，漏改任一处即静默错分）。
 #[derive(Serialize)]
 struct ScoringSpec {
     score_max: u8,
@@ -44,10 +36,7 @@ fn get_scoring_spec() -> ScoringSpec {
 }
 
 /// 骨架自检：返回构建信息，用于确认前端↔Rust 桥接是否打通。
-///
-/// `data_dir` 是**配置页「数据目录」显示用的绝对路径**：由 `AppPaths` 状态
-/// 在 setup 阶段填好，命令层只读。让 UI 自己拼路径是不行的——开发态与打包态
-/// 的 `identifier` 不同，拼错时用户看到的是一份空库的目录。
+/// `data_dir` 是配置页显示用的绝对路径：由 `AppPaths` 在 setup 阶段填好，命令层只读（开发态与打包态 `identifier` 不同，UI 自己拼路径会指到空库）。
 #[tauri::command]
 fn app_info(paths: tauri::State<'_, commands_config::AppPaths>) -> serde_json::Value {
     serde_json::json!({
@@ -77,9 +66,7 @@ fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 /// 主题切换后按新主题重刷窗口模糊底色。
-///
-/// 只有 accent 链会带 tint；Haze 的 `HostBackdropBrush` 是纯模糊、不叠色，
-/// 挂上时什么都不做——重刷 accent 会把 `HostBackdropBrush` 覆盖掉。
+/// 只有 accent 链会带 tint；Haze 的 `HostBackdropBrush` 是纯模糊，挂上时什么都不做——重刷 accent 会覆盖掉它。
 fn refresh_window_tint(window: &tauri::WebviewWindow, theme: &str) {
     #[cfg(target_os = "windows")]
     {
@@ -95,8 +82,7 @@ fn refresh_window_tint(window: &tauri::WebviewWindow, theme: &str) {
 }
 
 /// 前端挂载与切主题时调用：让窗口模糊底色跟 `data-theme` 走。
-///
-/// 深色档是深蓝黑；浅色主题若不换成近白档，整窗会被压成灰蓝（「浅色不够透亮」）。
+/// 深色档是深蓝黑；浅色若不换成近白档，整窗会被压成灰蓝。
 #[tauri::command]
 fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
     refresh_window_tint(&window, theme.as_str());
@@ -104,28 +90,16 @@ fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), S
 }
 
 /// 前端确认「这个登录态我消费了」。
-///
-/// 谁的确认：`platform` + `state` 必须与当前这一轮广播完全一致才算数，
-/// 晚到的旧确认直接丢弃，不会把新一轮广播提前掐掉。
-/// 全员确认后 watcher 停止补发；在此之前每 5 秒重发一次，最多 3 次。
+/// `platform` + `state` 必须与当前这一轮广播完全一致，晚到的旧确认直接丢弃；全员确认后停止补发，未确认时每 5 秒重发最多 3 次。
 #[tauri::command]
 fn login_ack(platform: String, state: String) -> Result<usize, String> {
     Ok(handle_ack(&platform, &state))
 }
 
 /// 应用毛玻璃效果。
-///
-/// **为什么不用 `window_vibrancy::apply_acrylic`**：
-/// `window-vibrancy-0.8.1/src/windows.rs:62` 在 Windows 11 上只调
-/// `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)`，
-/// **完全不碰 `ACCENT_POLICY`，且把 `color` 参数丢掉**。该后景类型要客户区透明才可见，
-/// 而 wry 的 `set_background_color` 在运行期会把 `a != 0` 的 alpha 强制改成 255
-/// （`wry-0.57.3/src/webview2/mod.rs:2016`），WebView2 客户区永远不透明。
-/// 结果就是「`apply_acrylic` 返回 Ok、`apply_mica` 也返回 Ok、屏幕上却什么都没有」。
-///
-/// 该函数未文档化，`windows-sys` 不导出，所以按 `window-vibrancy` 的同样做法用
-/// `GetProcAddress` 取指针。降级链：系统亚克力 → Win11 亚克力材质 → 纯色。
-/// **任何一步失败都不报错**，绝不能白屏或透明穿透（SPEC-002 V5）。
+/// 不用 `window_vibrancy::apply_acrylic`：其 Windows 实现不碰 `ACCENT_POLICY` 且丢 `color`，而 WebView2 客户区恒不透明，结果是「返回 Ok 屏幕上却什么都没有」。
+/// API 未文档化，按 `window-vibrancy` 同样做法用 `GetProcAddress` 取指针。
+/// 降级链：系统亚克力 → Win11 亚克力材质 → 纯色；任何一步失败都不报错，绝不能白屏。
 fn apply_blur(window: &tauri::WebviewWindow, theme: &str) {
     if apply_system_glass(window, theme) {
         return;
@@ -138,9 +112,7 @@ fn apply_blur(window: &tauri::WebviewWindow, theme: &str) {
 #[allow(dead_code)]
 struct HazeState(std::sync::Mutex<Option<haze::Haze>>);
 
-/// 在窗口内容下方挂载 HostBackdropBrush 圆角模糊。
-///
-/// 必须在拥有窗口的线程调用；`Haze` 自己跟随窗口尺寸与 DPI。
+/// 在窗口内容下方挂载 HostBackdropBrush 圆角模糊；必须在拥有窗口的线程调用，`Haze` 自己跟随窗口尺寸与 DPI。
 /// 返回 `false` 表示系统不支持或挂载失败，调用方回退到旧的 accent 链。
 #[cfg(target_os = "windows")]
 fn attach_haze(window: &tauri::WebviewWindow) -> bool {
@@ -181,9 +153,7 @@ const ACRYLIC_TINT: (u8, u8, u8, u8) = (18, 24, 38, 125);
 /// （Win10 才是白雾），所以底色交给它的 `TintColor`：alpha 越低桌面越透。
 const BLUR_TINT: (u8, u8, u8, u8) = (12, 16, 26, 115);
 
-/// 浅色主题的亚克力底色：近白，透明度与深色档一致。
-///
-/// 深色档是深蓝黑，浅色主题下会把整窗压成灰蓝——用户观感就是「浅色不够透亮」。
+/// 浅色主题的亚克力底色：近白，透明度与深色档一致（深色档在浅色主题下会把整窗压成灰蓝）。
 const ACRYLIC_TINT_LIGHT: (u8, u8, u8, u8) = (250, 252, 255, 118);
 
 /// 浅色主题的高斯模糊底色：近白。浅底透上来的是桌面亮部，白 tint 只提亮不加灰。
@@ -198,17 +168,8 @@ fn tints_for(theme: &str) -> ((u8, u8, u8, u8), (u8, u8, u8, u8)) {
     }
 }
 
-/// 开系统「磨砂玻璃」。
-///
-/// 顺序有讲究：
-/// 1. 两种 accent 都受 Windows「个性化 → 颜色 → 透明效果」开关约束；关闭时
-///    `SetWindowCompositionAttribute` 仍返回成功，但屏幕上没有模糊。不能把「返回成功」
-///    当成「已经出效果」。
-/// 2. `ACCENT_ENABLE_BLURBEHIND` 是 Win7 起就有的高斯模糊，不依赖透明客户区；
-///    Win11 去掉了 Win10 的白雾，并**自动叠加系统设置里的「透明效果」色**。
-/// 3. 都不行时用 Win11 的 `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW`（亚克力材质）
-///    兜底；它只保证非客户区，属于最后手段。
-///
+/// 开系统「磨砂玻璃」：BLURBEHIND → ACRYLICBLURBEHIND → Win11 亚克力材质，依次降级。
+/// 两种 accent 都受「透明效果」系统开关约束：关闭时调用仍返回成功但屏幕无模糊，不能把返回成功当出效果。
 /// 返回 `false` 表示三条都不成立，**不是错误**（调用方降级为纯色）。
 fn apply_system_glass(window: &tauri::WebviewWindow, theme: &str) -> bool {
     let (blur_tint, acrylic_tint) = tints_for(theme);
@@ -242,9 +203,7 @@ const DWMSBT_TRANSIENTWINDOW: i32 = 3;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 
-/// 用未文档化的 `SetWindowCompositionAttribute` 写入 `WCA_ACCENT_POLICY`。
-/// `accent_state` 取 `ACCENT_ENABLE_BLURBEHIND` 或 `ACCENT_ENABLE_ACRYLICBLURBEHIND`。
-///
+/// 用未文档化的 `SetWindowCompositionAttribute` 写入 `WCA_ACCENT_POLICY`（`accent_state` 取 BLURBEHIND / ACRYLICBLURBEHIND）。
 /// 返回 `false` 表示「本机没有这个 API 或调用失败」，交给调用方走降级链，**不是错误**。
 fn apply_accent_effect(
     window: &tauri::WebviewWindow,
@@ -352,16 +311,8 @@ fn apply_material_backdrop(window: &tauri::WebviewWindow) -> bool {
 const DWMWCP_ROUND: i32 = 2;
 
 /// `DWMWA_WINDOW_CORNER_PREFERENCE`（Win11 22H2+）：本窗口四角交给 DWM 画圆角。
-///
-/// **为什么必须让系统画**：窗口是 `decorations: false` + `transparent: true`，WebView
-/// 客户区是透明矩形，桌面会从矩形的四个角透进来。前端 `.app-shell` 的 `border-radius`
-/// 只裁它自己那一层，裁不到窗口矩形 —— 结果是「弧线画出来了，弧外仍是一块灰色方角」。
-/// 能裁窗口外形的只有 DWM，所以这里必须交给它（用户 m03488 的角点截图）。
-///
-/// 弧径是 Win11 的固定值 8px。前端 `--shell-radius` 取同一个值并按系统弧内缩，
-/// 两层弧才同心；外壳的 16px 内部圆角留给卡片，不与窗口外形争。
-///
-/// 调用失败（Win10 没有这个属性）返回非 0，忽略即可：Win10 本来就不给无边框窗口画弧。
+/// 窗口是 `decorations: false` + `transparent: true`，前端 `border-radius` 裁不到窗口矩形，能裁窗口外形的只有 DWM。
+/// 弧径是 Win11 固定值 8px，前端 `--shell-radius` 取同值同心内缩；调用失败（Win10 无此属性）忽略即可。
 fn apply_round_corners(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
@@ -386,8 +337,7 @@ fn apply_round_corners(window: &tauri::WebviewWindow) {
     }
 }
 
-/// 验证脚本用的临时诊断开关：设 `AJA_DIAG_WINDOW=1` 时启动即打印窗口样式位与特效调用结果。
-/// 它不改变任何业务行为，只输出读数，所以可以长期留在代码里。
+/// 验证脚本用的临时诊断开关：设 `AJA_DIAG_WINDOW=1` 时启动即打印窗口样式位与特效调用结果；不改业务行为，可长期保留。
 fn window_diag(window: &tauri::WebviewWindow, glass_attached: bool) {
     #[cfg(target_os = "windows")]
     {
@@ -410,8 +360,7 @@ fn window_diag(window: &tauri::WebviewWindow, glass_attached: bool) {
                 ex & 0x0008_0000 != 0, // WS_EX_LAYERED，仅作诊断记录
             );
         }
-        // 这里只读样式位，绝不能再调 accent / Mica：那会把 Haze 的
-        // ACCENT_ENABLE_HOSTBACKDROP 覆盖掉，诊断本身反而毁掉效果。
+        // 只读样式位，绝不能再调 accent / Mica：会把 Haze 的 ACCENT_ENABLE_HOSTBACKDROP 覆盖掉。
         eprintln!(
             "[diag] glass = {}",
             if glass_attached { "haze" } else { "legacy/fallback" }
@@ -424,45 +373,31 @@ fn window_diag(window: &tauri::WebviewWindow, glass_attached: bool) {
     }
 }
 
-/// 在 WebView 创建**之前**准备 WebView2 环境。
-///
-/// 三步缺一不可：① 抢单实例锁 → ② 清理上一轮残留的 WebView2 子进程 → ③ 校验数据目录可写。
-///
-/// **第 ③ 步的报文必须是可执行的**：2026-11-21 定位交接清单第 1 项时实证，
-/// WebView2 环境创建失败的两种报文——`os error 5 拒绝访问` 与
-/// `HRESULT(0x800700AA) 请求的资源在使用中`——都可能只是「当前进程是 Low 完整性级别」
-/// 的转述，二者与真实病因毫无字面关系。详见 [`not_writable_hint`]。
+/// 在 WebView 创建**之前**准备 WebView2 环境：① 抢单实例锁 → ② 清理残留 WebView2 子进程 → ③ 校验数据目录可写，三步缺一不可。
+/// 第 ③ 步报文必须可执行：`os error 5` 与 `0x800700AA` 都可能只是「进程 Low 完整性级别」的转述，与真实病因无字面关系，详见 [`not_writable_hint`]。
 fn prepare_webview_dir(app: &tauri::AppHandle) -> Result<InstanceLock, String> {
     use tauri::Manager;
 
     let lock = acquire_instance_lock(app)?;
 
-    // 只预建**父目录**（app_local_data_dir），`EBWebView` 必须留给 WebView2 运行时
-    // 自己创建并初始化。实测教训：若我们先建出空的 `EBWebView` 目录，
-    // WebView2 检测到目录存在却非它初始化，启动会退化为
-    //   failed to create webview: WindowsError(0x800700AA) 请求的资源在使用中
+    // 只预建父目录（app_local_data_dir）：先建出空 `EBWebView` 会被判定非它初始化，启动退化为 0x800700AA。
     let dir = app
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("无法解析应用数据目录: {e}"))?;
     let created = std::fs::create_dir_all(&dir);
 
-    // 清理上一轮残留：只杀「命令行里带本项目数据目录」的 WebView2 子进程。
-    // 旧实现是 `taskkill /F /IM msedgewebview2.exe`，会连 Windows Widgets 的
-    // WebView2 一起杀掉（实测本机常驻的 6~12 个都属于 MicrosoftWindows.Client.CBS）。
+    // 只杀命令行里带本项目数据目录的 WebView2 子进程；按映像名全杀会连 Windows Widgets 的 WebView2 一起杀掉。
     kill_stale_webviews(&dir);
 
-    // 可写性探针必须放在 WebView2 之前：环境的创建失败报文无法反推病因，
-    // 而一次 `File::create` 就能把「Low 完整性级别」当场抓住。
+    // 可写性探针放在 WebView2 之前：环境创建失败报文无法反推病因，一次 `File::create` 就能当场抓住「Low 完整性级别」。
     if let Err(e) = probe_writable(&dir) {
         return Err(not_writable_hint(&dir, &e.to_string(), created.err()));
     }
     Ok(lock)
 }
 
-/// 数据目录可写性探针：建一个哨兵文件再删掉。
-///
-/// 只依赖 `std::fs`，不引入 `windows-sys`（`Cargo.toml` 属架构单点，编码模式不改）。
+/// 数据目录可写性探针：建一个哨兵文件再删掉，只依赖 `std::fs` 不引入 `windows-sys`。
 /// 探针文件以 pid 命名，避免与并行运行的另一个实例互相踩。
 fn probe_writable(dir: &std::path::Path) -> std::io::Result<()> {
     let probe = dir.join(format!(".aja-write-probe-{}", std::process::id()));
@@ -472,17 +407,8 @@ fn probe_writable(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// 数据目录不可写时的中文诊断。
-///
-/// 根因（2026-11-21 实证，交接清单第 1 项）：Windows 会把可执行文件带
-/// `Mandatory Label\Low Mandatory Level:(I)(NW)` 的进程降为 **Low 完整性级别**
-/// （`S-1-16-4096`）。Low 进程禁止向上写（no-write-up），于是：
-/// - 建不了 `%LOCALAPPDATA%` 下的目录 → WebView2 归一化成 `os error 5 拒绝访问`；
-/// - 开不了 WebView2 环境 → `HRESULT(0x800700AA) 请求的资源在使用中`。
-///
-/// 实证手法：把同一个 `whoami.exe` 分别拷到工作区内、外，`whoami /groups` 分别报
-/// `S-1-16-4096` 与 `S-1-16-8192`；把同一个 release exe 从工作区内换到工作区外，
-/// 启动结果从 100% 失败变成 100% 成功。故这是**运行位置**问题，不是构建档位、
-/// 不是目录 ACL、也不是 WebView2 残留（三者均已逐个排除）。
+/// 根因：exe 所在目录带 Low 完整性标签时进程被降为 `S-1-16-4096`（Low IL），no-write-up——
+/// 建不了 `%LOCALAPPDATA%` 目录（报 `os error 5`）或开不了 WebView2（报 `0x800700AA`），均为误导报文；这是运行位置问题，与构建档位、ACL、WebView2 残留无关。
 fn not_writable_hint(
     dir: &std::path::Path,
     err: &str,
@@ -505,10 +431,8 @@ fn not_writable_hint(
     msg
 }
 
-/// 只杀掉命令行里带本项目数据目录的 WebView2 子进程。
-///
-/// 不清残留的风险：上一轮实例的 `msedgewebview2.exe` 仍持有 `EBWebView`，
-/// 新实例会撞上 `0x800700AA`。清理失败不阻断启动——最坏是这次打不开窗口，但至少有日志。
+/// 只杀掉命令行里带本项目数据目录的 WebView2 子进程；不清残留会让新实例撞上 `0x800700AA`。
+/// 清理失败不阻断启动——最坏是这次打不开窗口，但至少有日志。
 #[cfg(windows)]
 fn kill_stale_webviews(udf: &std::path::Path) {
     use std::os::windows::process::CommandExt;
@@ -532,13 +456,8 @@ fn kill_stale_webviews(udf: &std::path::Path) {
 #[cfg(not(windows))]
 fn kill_stale_webviews(_udf: &std::path::Path) {}
 
-/// 单实例锁。
-///
-/// 实现说明：这里用 **Windows 命名互斥体**，而不是旧应用的锁文件方案。
-/// 原因是实测锁文件在本机 `%LOCALAPPDATA%` 下不可用——即便目录本身可写，
-/// 以 `share_mode(0)` 排他打开 `instance.lock` 仍返回 `os error 5`，
-/// 会把「另一个实例在跑」和「权限不足」混成同一个错误，误导排查。
-/// 命名互斥体由 OS 内核维护、随进程退出自动释放，不受文件 ACL 影响。
+/// 单实例锁：Windows 命名互斥体，由 OS 内核维护、随进程退出自动释放，不受文件 ACL 影响。
+/// （旧应用锁文件方案已作废：本机 `%LOCALAPPDATA%` 下排他打开即使目录可写也报 `os error 5`，且把「另一实例在跑」与「权限不足」混成同一错误。）
 struct InstanceLock(#[allow(dead_code)] Option<()>);
 
 #[cfg(windows)]
@@ -569,7 +488,7 @@ fn acquire_instance_lock(_app: &tauri::AppHandle) -> Result<InstanceLock, String
 
     let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
     if handle.is_null() {
-        // 这两种失败在旧报文里都只显示「GetLastError=5/183」，没有任何可行动信息。
+        // 旧报文只显示 GetLastError 数字，无可行动信息；这里给可执行处置。
         let code = unsafe { GetLastError() };
         return Err(match code {
             ERROR_ACCESS_DENIED => "另一个实例正以更高权限运行（CreateMutexW 返回 ERROR_ACCESS_DENIED，\
@@ -598,11 +517,8 @@ struct LoginSnapshot {
     state: String,
 }
 
-/// 广播的重发间隔与次数上限（用户 m02416：5 秒一次、最大三次）。
-///
-/// 为什么需要重发：事件是 fire-and-forget 的，WebView 没在听（未挂载 / 后台节流 /
-/// 正在重建）时那一拍就白丢了，界面会停在旧快照上。只重发**状态变化后的那一次**，
-/// 不重发「一直没变」的稳态，所以不会变成常驻轮询。
+/// 广播的重发间隔与次数上限（5 秒一次、最大三次）。
+/// 事件是 fire-and-forget：WebView 没在听时那一拍白丢，界面停在旧快照；只重发状态变化后的那一次，不发稳态，不会变成常驻轮询。
 pub(crate) const LOGIN_REBROADCAST_MS: u64 = 5_000;
 /// 最多发几次（首次 1 次 + 重发 2 次 = 3）。
 pub(crate) const LOGIN_BROADCAST_MAX: u32 = 3;
@@ -627,9 +543,7 @@ pub(crate) enum AckOutcome {
 }
 
 /// 记一笔「某个窗口确认消费了这个登录态」。
-///
-/// 只有**同一次**广播（platform + state 都相同）的确认才算数：晚到的旧确认
-/// 不能把新一轮广播提前掐掉。
+/// 只有**同一次**广播（platform + state 都相同）的确认才算数：晚到的旧确认不能把新一轮广播提前掐掉。
 fn apply_ack(
     pending: &mut Option<PendingBroadcast>,
     acked: &mut std::collections::HashSet<String>,
@@ -646,9 +560,7 @@ fn apply_ack(
     AckOutcome::Pending
 }
 
-/// 广播 + 确认的共享状态：watcher 线程按 5 秒重发，`login_ack` 命令在这里记账。
-///
-/// 字段全部由一个 `Mutex` 保护：读改写都是短临界区，不会和抓取/发消息争锁。
+/// 广播 + 确认的共享状态：watcher 线程按 5 秒重发，`login_ack` 命令在这里记账；字段全部由一个 `Mutex` 保护（短临界区）。
 #[derive(Debug, Default)]
 struct LoginBroadcast {
     /// 当前这一轮待播广播（`None` = 没有正在重发的状态）。
@@ -660,11 +572,7 @@ struct LoginBroadcast {
 impl LoginBroadcast {
     /// 开始新一轮：状态变化时调用，`sent` 记 1（首次已发）。
     fn begin(&mut self, snap: LoginSnapshot) {
-        // 首次已经发出去，但**还没人确认**：`acked` 必须清空。
-        // 曾在这里预置 `acked_platform(&snap)`，于是 `handle_ack` 拿到确认时
-        // `waiting == member_count() - 1 == 0`，立刻 `finish()` —— 每一轮都被当成
-        // 「全员已消费」，5 秒补发从未发生，ack 形同虚设（用户 2026-11-25：
-        // 「boss 列表 ack 失效了」）。「发出去」与「被消费」是两件事，不能在这里合并。
+        // 首次已发出但还没人确认，`acked` 必须清空：曾预置发起方已确认，每轮都被当成「全员已消费」，5 秒补发从未发生（ack 形同虚设）。
         self.acked.clear();
         self.pending = Some(PendingBroadcast {
             snap,
@@ -682,9 +590,7 @@ impl LoginBroadcast {
     }
 
     /// 这一次 emit 放不放行（**首次广播与补发共用**，watcher 每拍只问它一次）。
-    ///
-    /// 与 `due()` 同源，差别只在首次：`begin()` 刚把 `due_ms` 拨到 5 秒后，
-    /// 若用 `due()` 判断首次会被挡掉。`sent == 1` 正是「首次还没发」的标记。
+    /// 与 `due()` 同源，差别只在首次：`begin()` 刚把 `due_ms` 拨到 5 秒后，`sent == 1` 正是「首次还没发」的标记。
     fn due_now(&self) -> bool {
         match self.pending.as_ref() {
             Some(p) => p.sent <= 1 || self.due(),
@@ -714,9 +620,7 @@ fn now_ms() -> u64 {
 }
 
 /// 广播状态的进程级单例：watcher 线程写，`login_ack` 命令读改写。
-///
-/// 用全局而不是 `State`：watcher 在 setup 阶段起线程时还没有可供 `manage` 的
-/// 句柄，而这个状态的生命周期与进程等同，不需要参与 Tauri 的注入体系。
+/// 用全局而不是 `State`：watcher 起线程时还没有可供 `manage` 的句柄，且生命周期与进程等同。
 fn broadcast() -> &'static std::sync::Mutex<LoginBroadcast> {
     static BROADCAST: std::sync::OnceLock<std::sync::Mutex<LoginBroadcast>> =
         std::sync::OnceLock::new();
@@ -724,9 +628,7 @@ fn broadcast() -> &'static std::sync::Mutex<LoginBroadcast> {
 }
 
 /// 处理一次前端确认：记账，并在「全员已消费」时收工。
-///
-/// 返回还缺几个成员。`0` = 这一轮结束了（全员确认，或这次确认属于旧轮次），
-/// `>0` = 还有人没回话，watcher 继续按 5 秒补发，最多发满 3 次。
+/// 返回还缺几个成员：`0` = 本轮结束，`>0` = 还有人没确认，watcher 继续补发（最多 3 次）。
 fn handle_ack(platform: &str, state: &str) -> usize {
     let mut guard = broadcast().lock().unwrap_or_else(|e| e.into_inner());
     let outcome = {
@@ -745,18 +647,12 @@ fn handle_ack(platform: &str, state: &str) -> usize {
     waiting
 }
 
-/// 成员数：本应用只有一个 WebView，登录态按平台播，所以成员就是平台占位。
-///
-/// 窗口内两个订阅者（`ChatPage` 的 `onLoginState` 与 `DashboardPage` 的
-/// `subscribeLoginState`）共用一个 ack 出口，多窗口同步是后续议题
-/// （当前 `tauri.conf.json` 只有 `main` 一个窗口）。
+/// 成员数：本应用只有一个 WebView，登录态按平台播，成员就是平台占位（窗口内两个订阅者共用一个 ack 出口，多窗口同步是后续议题）。
 fn member_count() -> usize {
     1
 }
 
-/// `login-state` 事件的载荷（**蛇形命名，冻结契约**）。
-///
-/// 前端用 `listen('login-state', e => e.payload)` 接收；
+/// `login-state` 事件的载荷（**蛇形命名，冻结契约**），前端用 `listen('login-state', e => e.payload)` 接收。
 /// `logged_in` 是 `state == "logged_in"` 的派生便利字段。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct LoginStatePayload {
@@ -766,9 +662,7 @@ struct LoginStatePayload {
 }
 
 /// 从会话进度里提取值得广播的登录态快照。
-///
-/// 刚创建、还没收到任何登录事件的会话（platform 空且 unknown）不播：
-/// 那不是「登录态变化」，只是「会话存在」，播出去只会让界面闪一下未知态。
+/// 刚创建、还没收到任何登录事件的会话（platform 空且 unknown）不播：那只是「会话存在」而非「登录态变化」。
 fn login_snapshot(progress: &core::sidecar::ScrapeProgress) -> Option<LoginSnapshot> {
     if progress.login_platform.is_empty() && progress.login_state == "unknown" {
         return None;
@@ -780,10 +674,7 @@ fn login_snapshot(progress: &core::sidecar::ScrapeProgress) -> Option<LoginSnaps
 }
 
 /// 广播决策：只在 (platform, state) 变化时发事件。
-///
-/// 会话消失（logout / scrape_close / 崩溃后未重启）时补发一次 `closed`，
-/// 让界面有机会把「已登录」徽标收掉；此后再无会话就不再重复播。
-/// 启动时本来就没有会话、也从未播过任何状态 → 什么都不发。
+/// 会话消失（logout / scrape_close / 崩溃后未重启）时补发一次 `closed` 让界面收掉徽标，此后不再重复播；从未有过会话则什么都不发。
 fn login_emit_decision(
     last: Option<&LoginSnapshot>,
     current: Option<LoginSnapshot>,
@@ -807,13 +698,8 @@ fn login_emit_decision(
 }
 
 /// 登录态 watcher：把 sidecar 的登录态变化 emit 给 WebView。
-///
-/// 为什么是轮询而不是在会话创建处装回调：会话有 6 个创建触点
-/// （scrape_start / maybe_restart / login_start / login_status / session_open /
-/// auto_greet），逐处装 observer 漏一处就是静默失效——正是本工程反复踩过的
-/// 坑。watcher 只读 `ScrapeState` 这一个集中点，天然覆盖全部触点与崩溃重启。
-/// 500ms 的粒度对「扫码登录」这种秒级状态足够；登录态的权威来源仍是
-/// `login_status` 命令与 `scrape_drain` 轮询，本事件只是补充推送。
+/// 用轮询而非在 6 个会话创建触点逐处装 observer：漏一处即静默失效；watcher 只读 `ScrapeState` 集中点，覆盖全部触点与崩溃重启。
+/// 登录态的权威来源仍是 `login_status` 命令与 `scrape_drain` 轮询，本事件只是补充推送。
 fn spawn_login_state_watcher(app: &tauri::AppHandle) {
     use tauri::{Emitter, Manager};
 
@@ -831,17 +717,12 @@ fn spawn_login_state_watcher(app: &tauri::AppHandle) {
                     guard.as_ref().and_then(|s| login_snapshot(&s.progress()))
                 };
                 if let Some(next) = login_emit_decision(last.as_ref(), current) {
-                    // 状态真的变了：登记新一轮，**随后统一走下面「这一拍该不该发」那段**。
-                    // 原先这里自己 emit 一次再 `begin()`：首次广播绕过了 `due()` 的上限
-                    // 判定，`begin()` 又把发起方预置成「已确认」，两条一起把 ack 变成空壳
-                    // （用户 2026-11-25「boss 列表 ack 失效了」）。
-                    // 先记账再推进 `last`：emit 失败时 `last` 不动，下一拍仍会进这个分支重来。
+                    // 状态真的变了：先 `begin()` 记账再推进 `last`（emit 失败时 `last` 不动，下一拍重试），统一走下面「这一拍该不该发」。
+                    // 不能在这里自己 emit：首次广播会绕过重发上限判定，曾把 ack 变成空壳。
                     broadcast().lock().unwrap_or_else(|e| e.into_inner()).begin(next.clone());
                     last = Some(next);
                 }
-                // 这一拍该不该发：首次广播与「没人确认」的补发共用同一段。
-                // 发满 LOGIN_BROADCAST_MAX 次后 `due_now()` 恒为 false；全员确认后 `pending`
-                // 被清空，同样不再发。
+                // 这一拍该不该发：首次广播与「没人确认」的补发共用；发满上限或全员确认后不再发。
                 let (due, snap) = {
                     let guard = broadcast().lock().unwrap_or_else(|e| e.into_inner());
                     (guard.due_now(), guard.pending.as_ref().map(|p| p.snap.clone()))
@@ -903,21 +784,18 @@ pub fn run() {
         .setup(|app| {
             // 必须在主线程、窗口创建完成后才能应用特效。
             if let Some(win) = app.get_webview_window("main") {
-                // Haze 自己写 ACCENT_ENABLE_HOSTBACKDROP；成功时不能再走 accent，
-                // 否则会把 HostBackdropBrush 覆盖掉。
+                // Haze 自己写 ACCENT_ENABLE_HOSTBACKDROP；成功时不能再走 accent，否则覆盖掉它。
                 #[cfg(target_os = "windows")]
                 let glass_attached = attach_haze(&win);
                 #[cfg(not(target_os = "windows"))]
                 let glass_attached = false;
                 if !glass_attached {
-                    // 主题存在前端 localStorage，这里还不知道，先按深色档起窗口；
-                    // 前端挂载后经 `set_window_theme` 换成当前主题的底色。
+                    // 主题存在前端 localStorage，这里还不知道，先按深色档起窗口；前端挂载后经 `set_window_theme` 换底色。
                     apply_blur(&win, "dark");
                 }
                 // 诊断放在特效之后：先打印会看不到特效是否真正落地。
                 window_diag(&win, glass_attached);
-                // 窗口四角由 DWM 按 8px 画弧：透明客户区的方角只能由系统裁掉，
-                // 前端外壳与它同心内缩（--shell-radius），不再自己另画一套外形。
+                // 窗口四角由 DWM 按 8px 画弧：透明客户区的方角只能由系统裁掉，前端外壳与它同心内缩。
                 apply_round_corners(&win);
             }
 
@@ -938,7 +816,7 @@ pub fn run() {
                                     match commands_db::build_llm_client_with_temperature(&pairs) {
                                         Some(client) => {
                                             if let Ok(mut g) = app.state::<LlmState>().0.lock() {
-                                                *g = Some(client);
+                                                *g = Some(std::sync::Arc::new(client));
                                             }
                                             eprintln!("[startup] 大模型已配置");
                                         }
@@ -1162,8 +1040,7 @@ mod login_watch_tests {
     fn ack_from_all_members_stops_broadcast() {
         let mut b = LoginBroadcast::default();
         b.begin(snap("boss", "logged_in"));
-        // 关键前置：`begin()` 之后**没有任何人**确认过。曾经这里被预置成已确认，
-        // 于是下面第一笔确认直接把这一轮结算掉，5 秒补发永不发生。
+        // 关键前置：`begin()` 之后没有任何人确认过（曾预置发起方已确认，首轮即被结算、补发永不发生）。
         assert!(b.acked.is_empty(), "登记新一轮不等于发起方已确认");
         assert_eq!(
             apply_ack(&mut b.pending, &mut b.acked, "boss", "logged_in"),

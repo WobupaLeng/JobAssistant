@@ -1,9 +1,6 @@
 //! 管理类聚合根：`JobAdminStore` / `SensitiveAdminStore` / `DecisionStore` / `ConfigStore`。
-//!
-//! 从 `sqlite.rs` 搬出（行为零变化）。与主链路的区别：这些方法不改领域判定，
-//! 只做批量标记、统计与分页浏览。所有可批量传参的地方一律生成**命名占位符**
-//! （`?1..?N`），短 id 缺失时按 `NULL` 绑定——绝不用 `IS NOT NULL` 兜底，
-//! 否则漏了 id 的行会被整表误判。
+//! 与主链路的区别：不改领域判定，只做批量标记、统计与分页浏览。
+//! 批量传参一律生成**命名占位符**（`?1..?N`），短 id 缺失按 `NULL` 绑定——绝不用 `IS NOT NULL` 兜底，否则漏了 id 的行会被整表误判。
 
 use rusqlite::{params, OptionalExtension};
 use crate::core::domain::app_config::{KEY_TOKENS_GREET, KEY_TOKENS_SCORE, KEY_TOKENS_TOTAL};
@@ -42,8 +39,7 @@ fn select_columns_match_column_count() {
 }
 
 /// 生成从 `start` 开始的 `n` 个编号占位符：`numbered_placeholders(3, 2)` → `"?3, ?4"`。
-///
-/// **`n == 0` 返回空串，调用方必须先判空**，否则会拼出非法的 `IN ()`。
+/// **`n == 0` 返回空串，调用方必须先判空**，否则拼出非法的 `IN ()`。
 fn numbered_placeholders(start: usize, n: usize) -> String {
     (start..start + n)
         .map(|i| format!("?{i}"))
@@ -51,16 +47,10 @@ fn numbered_placeholders(start: usize, n: usize) -> String {
         .join(", ")
 }
 
-/// `IN (?)` 的占位符个数上限。
-///
-/// SQLite 单个语句的宿主参数默认上限是 32766；一次性绑 3 万个 id 既无意义
-/// （界面上的批量操作不会超过一屏）又会把参数列表撑爆，这里直接拒绝。
+/// `IN (?)` 的占位符个数上限：SQLite 宿主参数默认上限 32766，绑太多 id 会把参数列表撑爆。
 pub(crate) const MAX_BATCH_IDS: usize = 1000;
 
-/// `LIKE` 转义：把用户关键词里的 `%` / `_` / `\` 变成字面量。
-///
-/// 不转义的话，关键词 `100%` 会退化成「以 100 开头」的匹配。
-/// 配套的 `ESCAPE '\'` 写在各条 SQL 里。
+/// `LIKE` 转义：把用户关键词里的 `%` / `_` / `\` 变成字面量（否则 `100%` 退化成「以 100 开头」）。配套 `ESCAPE '\'` 写在各条 SQL 里。
 fn escape_like(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     for ch in raw.chars() {
@@ -73,10 +63,7 @@ fn escape_like(raw: &str) -> String {
 }
 
 /// 敏感库查询的 WHERE 片段 + 绑定参数（**不含** `WHERE 1=1` 之后的分页）。
-///
-/// `list_sensitive` 与 `count_sensitive_query` 共用：抽屉标题的条数与卡片
-/// 列表必须由同一套条件派生。值全部走占位符，只有 `COALESCE(kind,'rejected')`
-/// 这类字面量是常量。
+/// `list_sensitive` 与 `count_sensitive_query` 共用：抽屉条数与卡片列表必须由同一套条件派生。
 fn sensitive_where(query: &SensitiveQuery) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
     let mut sql = String::new();
     let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
@@ -109,11 +96,8 @@ fn sensitive_where(query: &SensitiveQuery) -> (String, Vec<Box<dyn rusqlite::ToS
     (sql, args)
 }
 
-/// 与 `list_sensitive` **同一套条件**的计数（抽屉标题「敏感库 154 条」）。
-///
-/// 刻意不放进 trait：`SensitiveAdminStore` 的既有实现方（含测试内存桩）
-/// 不该为了一个计数方法跟着改签名。命令层直接对 `SqliteStore` 调用本方法。
-/// 旧的 `SensitiveAdminStore::count_sensitive` 只认 platform，保留不动。
+/// 与 `list_sensitive` **同一套条件**的计数（抽屉标题「敏感库 N 条」）。
+/// 刻意不放进 trait：既有实现方（含测试内存桩）不该为一个计数方法跟着改签名；命令层直接对 `SqliteStore` 调用本方法。
 pub(crate) fn count_sensitive_query(store: &SqliteStore, query: &SensitiveQuery) -> Result<i64> {
     let conn = store.conn.lock().expect("存储锁中毒");
     let (mut sql, args) = sensitive_where(query);
@@ -195,8 +179,7 @@ impl JobAdminStore for SqliteStore {
 
     fn stats(&self) -> Result<JobStats> {
         let conn = self.conn.lock().expect("存储锁中毒");
-        // COUNT(*) 走全表，五个数字放一次扫描不现实但表很小（上千行级别），
-        // 拆成四条语句比一条带 5 个子查询的 SQL 更好读。
+        // COUNT(*) 走全表：表很小（上千行级别），拆四条语句比一条带 5 个子查询的 SQL 更好读。
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM job_queue", [], |r| r.get(0))?;
         let scored: i64 = conn.query_row(
             "SELECT COUNT(*) FROM job_queue WHERE match_score IS NOT NULL",
@@ -354,8 +337,7 @@ impl SensitiveAdminStore for SqliteStore {
 
     fn sync_stored(&self) -> Result<usize> {
         let conn = self.conn.lock().expect("存储锁中毒");
-        // 整段一个事务：中途崩了不能留下「补了一半」的敏感库，
-        // 否则下一轮抓取会按残缺的敏感库跳岗位。
+        // 整段一个事务：中途崩了不能留下「补了一半」的敏感库，否则下一轮抓取会按残缺的敏感库跳岗位。
         let tx = conn.unchecked_transaction()?;
         let mut inserted = 0usize;
         {
@@ -400,8 +382,7 @@ impl SensitiveAdminStore for SqliteStore {
                     inserted += 1;
                 }
                 // 已存在（含 company/title 为 NULL 的行）：强制升级为 stored。
-                // 注意 `company IS ?` / `title IS ?` 而不是 `= ?`：SQLite 里
-                // `NULL = NULL` 为 NULL，用 `=` 永远匹配不到 NULL 行。
+                // 注意用 `company IS ?` 而非 `= ?`：SQLite 里 `NULL = NULL` 不成立，用 `=` 永远匹配不到 NULL 行。
                 tx.execute(
                     "UPDATE sensitive_jobs SET kind = ?1
                      WHERE platform = ?2 AND company IS ?3 AND title IS ?4",
@@ -437,8 +418,7 @@ impl DecisionStore for SqliteStore {
                 decision: r.get(3)?,
                 reason: r.get(4)?,
                 created_at: r.get(5)?,
-                // 补列声明里的 `old_score` / `new_score` 是 INTEGER，
-                // 历史行为 NULL → None；越界值(>255)按 None 处理而不是 panic
+                // 补列声明里 old_score/new_score 是 INTEGER：历史行为 NULL → None；越界值(>255)按 None 而不是 panic
                 old_score: r.get::<_, Option<i64>>(6)?.and_then(|v| u8::try_from(v).ok()),
                 new_score: r.get::<_, Option<i64>>(7)?.and_then(|v| u8::try_from(v).ok()),
             })
@@ -546,8 +526,7 @@ impl ConfigStore for SqliteStore {
         // 单事务三键：读方（read_config）永不见「total 已加、分项未加」的半更新态。
         // 事务形状照 `SqliteStore::migrate`（连接在 Mutex 后，用 unchecked_transaction）。
         let tx = conn.unchecked_transaction()?;
-        // 算术在 SQL 侧：旧值与增量在同一条语句内相加，Rust 侧不做 get→set 读改写
-        // （那会被并发的 auto/rescore/配置保存插队，丢增量）。
+        // 算术在 SQL 侧：Rust 侧 get→set 读改写会被并发的 auto/rescore/配置保存插队，丢增量。
         // 非数字遗留值经 CAST 归 0，与读侧 `num()` 的 unwrap_or(0) 同口径。
         const UPSERT: &str = "INSERT INTO app_config (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(NULLIF(TRIM(value), ''), '0') AS INTEGER) + ?2";

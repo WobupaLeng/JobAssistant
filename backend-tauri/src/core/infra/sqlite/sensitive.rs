@@ -1,6 +1,4 @@
 //! 敏感库聚合根：`SensitiveStore` 端口实现（卡片阶段查重 / 查敏感库）。
-//!
-//! 从 `sqlite.rs` 搬出（行为零变化）。
 
 use rusqlite::{params, OptionalExtension};
 
@@ -83,8 +81,7 @@ impl SensitiveStore for SqliteStore {
             ],
         )?;
         if affected == 0 && entry.kind == SensitiveKind::Stored {
-            // 已存在且这次是「入库」：把之前记成 rejected 的升级为 stored，
-            // 否则下一轮会把一个已经在库里的岗位当成被排除的又抓一遍。
+            // 已存在且这次是「入库」：把之前记成 rejected 的升级为 stored，否则下一轮会把它当成被排除的又抓一遍。
             conn.execute(
                 "UPDATE sensitive_jobs SET kind = 'stored'
                  WHERE platform = ?1 AND company IS ?2 AND title IS ?3",

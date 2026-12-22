@@ -1,10 +1,5 @@
-//! `SqliteStore` 的单元测试。
-//!
-//! 从 `sqlite.rs` 原样搬出（断言一条未改）。条目数量是槽位 B 的锚点：
-//! `cargo test` 的 core 用例数不得因此变化。
-// 直接写在 `sqlite::tests` 模块里（不再套一层 `mod tests`）：
-// `#[cfg(test)] mod tests;` 已在 `sqlite.rs` 声明本文件，再套一层会让用例
-// 路径变成 `sqlite::tests::tests::*`，干扰按模块名筛选用例。
+//! `SqliteStore` 的单元测试：条目数量是槽位 B 的锚点，`cargo test` 的 core 用例数不得因此变化。
+// 直接写在 `sqlite::tests` 模块里（不套 `mod tests`）：再套一层会让用例路径变成 `sqlite::tests::tests::*`，干扰按模块名筛选用例。
 use rusqlite::params;
 
 use super::*;
@@ -66,8 +61,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
 
     #[test]
     fn salary_sort_orders_by_numeric_lower_bound() {
-        // 旧实现用 substr 取前 3 位：「2.5-4万」被当成 2，「35-65K」被当成 35，
-        // 于是 2.5 万的岗位排到了 3.5 万的后面。这里用真实文案盯住换算。
+        // 旧实现 substr 取前 3 位把「2.5-4万」当成 2、排到 3.5 万后面；用真实文案盯住换算。
         let store = SqliteStore::open_in_memory().unwrap();
         let cases = [
             ("a", "2.5-4万"),      // 25K
@@ -107,9 +101,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
 
     #[test]
     fn salary_sort_desc_puts_unknown_last_too() {
-        // 未知薪资（NULL）在降序时必须仍在最后。
-        // 若表达式写成 -1，降序时 -1 会跑到**最前面**，把没写薪资的岗位
-        // 顶到「薪资最高」的位置上——那比不排序更误导人。
+        // 未知薪资（NULL）在降序时必须仍在最后：若表达式是 -1，降序时没写薪资的岗位会被顶到「薪资最高」的位置。
         let store = SqliteStore::open_in_memory().unwrap();
         for (id, salary) in [("a", "35-65K"), ("b", "面议"), ("c", "10-15K")] {
             let mut job = sample(id, Some(50));
@@ -166,8 +158,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
 
     #[test]
     fn list_scored_ids_ignores_score_so_paging_is_stable() {
-        // 重算会改动 match_score：若按分数排序，写回会让分页边界漂移，
-        // 同一条被算两次或多条被跳过。这里锁定「排序键是主键」这一事实。
+        // 重算会改动 match_score：按分数排序会让写回推翻分页边界，同一条被算两次或多条被跳过；锁定「排序键是主键」。
         let store = SqliteStore::open_in_memory().unwrap();
         store.insert_job(&sample("a", Some(10))).unwrap();
         store.insert_job(&sample("b", Some(90))).unwrap();
@@ -228,8 +219,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
     #[test]
     fn sensitive_hit_needs_both_fields() {
         let store = SqliteStore::open_in_memory().unwrap();
-        // 缺公司或缺岗位名时直接不查：卡片上偶尔会漏字段，
-        // 这时应该「没命中」而不是误判成重复
+        // 缺公司或缺岗位名时直接不查：应该「没命中」而不是误判成重复
         assert!(store.sensitive_hit("boss", None, Some("Java")).unwrap().is_none());
         assert!(store.sensitive_hit("boss", Some("某公司"), None).unwrap().is_none());
         assert!(store
@@ -358,10 +348,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
         assert_eq!(n, 2);
     }
 
-    /// `log_score_change` 必须把两端分数真写进 `old_score` / `new_score` 两列。
-    ///
-    /// 这两列是 `DECISION_UPGRADE_COLUMNS` 补出来的，此前只有 `reason` 文本里
-    /// 有分数，界面得用正则从人话里抠——格式一改整列「分数变化」就没了。
+    /// `log_score_change` 必须把两端分数真写进 `old_score` / `new_score` 两列（此前只有 reason 文本，格式一改「分数变化」就没了）。
     #[test]
     fn log_score_change_writes_both_score_columns() {
         let store = SqliteStore::open_in_memory().unwrap();
@@ -451,9 +438,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
 
     #[test]
     fn migrate_converts_config_thresholds() {
-        // `llm_prefilter` 是真实存在的键（Python 时代写成 5，十分制）。
-        // 此前 `convert_legacy_threshold` 没有调用点，它会永远停在 5，
-        // 让 LLM 初筛线按 5 分（百分制）执行 —— 等于不筛选。
+        // `llm_prefilter` 是真实键（Python 写成 5 十分制）：漏换算会让 LLM 初筛线按 5 分（百分制）执行——等于不筛选。
         let store = SqliteStore::open_in_memory().unwrap();
         {
             let conn = store.conn.lock().unwrap();
@@ -488,8 +473,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
 
     #[test]
     fn open_in_memory_has_score_scale_column() {
-        // 回归测试：score_scale 只出现在补列列表里、建表语句漏写时，
-        // 新建库会缺列 → 所有写入报 `table job_queue has no column named score_scale`。
+        // 回归：score_scale 只出现在补列列表、建表漏写时，新建库缺列 → 所有写入报 `no column named score_scale`。
         let store = SqliteStore::open_in_memory().unwrap();
         let conn = store.conn.lock().unwrap();
         let cols: Vec<String> = {
@@ -585,11 +569,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
        assert_eq!(map.get("base_url").map(String::as_str), Some(""));
     }
 
-    /// 回归测试：单靠 `.db` 一个文件就必须能读到全部数据。
-    ///
-    /// 曾经因为库处于 WAL 模式，`.db` 与 `-wal` 是两个不一致的残缺部分，
-    /// 用户只拷主库时读到「表存在但 0 行」，甚至报
-    /// `database disk image is malformed`。
+    /// 回归测试：单靠 `.db` 一个文件就必须能读到全部数据（WAL 模式下只拷主库会读到 0 行甚至 malformed）。
     // ================= 管理类端口（store.py 补齐部分） =================
 
     #[test]
@@ -617,8 +597,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
 
     #[test]
     fn set_delivered_writes_status_column_not_boolean() {
-        // 语义锚点：已投递写的是 `status = 'delivered'`，旧库与前端都按 status 读，
-        // 写成单独的布尔列会让已投递状态在列表里完全看不到。
+        // 语义锚点：已投递写的是 `status = 'delivered'`（旧库与前端都按 status 读，单独布尔列会让状态在列表里看不见）。
         let store = SqliteStore::open_in_memory().unwrap();
         store.insert_job(&sample("a", Some(80))).unwrap();
         store.insert_job(&sample("b", Some(70))).unwrap();
@@ -716,8 +695,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
 
     #[test]
     fn stats_average_is_none_when_nothing_scored() {
-        // Python 是 `round(avg, 2) if avg is not None else None`，
-        // 变成 0 会让界面显示「平均 0 分」
+        // 与 Python 的 round(avg, 2) if avg is not None else None 对齐：变 0 会让界面显示「平均 0 分」
         let store = SqliteStore::open_in_memory().unwrap();
         store.insert_job(&sample("a", None)).unwrap();
         let s = store.stats().unwrap();
@@ -973,8 +951,7 @@ use crate::core::infra::sqlite::admin::MAX_BATCH_IDS;
         assert_eq!(first.iter().map(|d| d.id).collect::<Vec<_>>(), vec![5, 4]);
         assert_eq!(first[0].decision.as_deref(), Some("reject"));
 
-        // 游标语义照抄 Python：`id > after_id`（**不是**「比游标更小的」），
-        // 所以 after_id=3 返回的是比 3 更新的 5、4
+        // 游标语义照抄 Python：`id > after_id`，所以 after_id=3 返回比 3 更新的记录
         let next = store.list_decisions(2, 3).unwrap();
         assert_eq!(next.iter().map(|d| d.id).collect::<Vec<_>>(), vec![5, 4]);
         // 从最新的之后查 → 空

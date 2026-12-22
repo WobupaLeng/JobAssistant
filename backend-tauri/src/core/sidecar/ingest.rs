@@ -1,31 +1,24 @@
 //! 抓取结果 → 入库判定（SPEC-002 第 2.1 节：**判定全部归 Rust**）。
-//!
-//! sidecar 只回传原始字段，不打分也不落库。本模块负责把一条
-//! [`ScrapedJob`] 变成可以交给 `JobStore::insert_job` 的 [`Job`]，
-//! 并把「不入库」的理由也变成结构化结果——否则用户只看到岗位少了，
-//! 不知道是被分数门槛筛掉、还是重复、还是被规则否决。
-//!
+//! sidecar 只回传原始字段，不打分也不落库；本模块把 [`ScrapedJob`] 变成可入库的 [`Job`]，并把「不入库」理由结构化。
 //! 本模块是**纯函数**：不碰数据库、不碰进程，毫秒级可测。
+
+use std::sync::Arc;
 
 use crate::core::domain::job::Job;
 use crate::core::domain::profile::Profile;
 use crate::core::domain::rules::{reject_labeled, ExcludeRules, JobInput};
 use crate::core::domain::scoring::{rule_score_all, RuleScore};
+use crate::core::domain::scoring_llm::LlmClient;
 use crate::core::sidecar::protocol::ScrapedJob;
 
 /// 一条抓取结果的处置结论。
-///
-/// 不派生 `PartialEq`：明细里带 [`Job`]，为它引入相等语义会牵连 28 个可选字段；
-/// 测试用 `matches!` 与字段断言即可。
+/// 不派生 `PartialEq`：明细里带 [`Job`]，相等语义会牵连 28 个可选字段；测试用 `matches!` 与字段断言。
 #[derive(Debug, Clone)]
 pub enum IngestVerdict {
     /// 达到门槛，应当入库（是否真的写进去由调用方调 `insert_job` 决定）
     Accepted(IngestDetail),
     /// 被硬规则否决。
-    ///
-    /// `rule` 是**稳定的规则标识**（`weekend` / `name_word` / `prescan:salary_floor`
-    /// / `sensitive:stored` …），不是给用户看的文案：决策日志靠它回答「到底被
-    /// 哪条规则否掉」，文案改了也不该让统计分档漂移。
+    /// `rule` 是**稳定的规则标识**（`weekend` / `name_word` / `prescan:salary_floor` …），不是用户文案：文案改了不能让统计分档漂移。
     Rejected { rule: String, reason: String },
     /// 低于分数门槛，或缺少必要字段
     BelowThreshold {
@@ -66,12 +59,28 @@ pub struct IngestDetail {
 }
 
 /// 入库参数。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IngestConfig {
     /// 分数门槛；低于它的不入库
     pub min_score: u8,
     /// 排除规则。默认值来自 [`ExcludeRules::default`]，与现行版一致。
     pub rules: ExcludeRules,
+    /// 大模型客户端。`Some` 且 `use_llm` 为真时，规则分 ≥ `min_score` 的岗位再调模型；模型分低于门槛进敏感库。默认 `None`（纯规则）。
+    pub llm: Option<Arc<dyn LlmClient>>,
+    /// 是否启用大模型打分（界面开关），与 `llm` 同时满足才生效。
+    pub use_llm: bool,
+}
+
+impl std::fmt::Debug for IngestConfig {
+    // `dyn LlmClient` 不实现 Debug，这里手动输出，只标注客户端是否存在。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IngestConfig")
+            .field("min_score", &self.min_score)
+            .field("rules", &self.rules)
+            .field("llm", &self.llm.as_ref().map(|_| "<LlmClient>"))
+            .field("use_llm", &self.use_llm)
+            .finish()
+    }
 }
 
 impl Default for IngestConfig {
@@ -79,15 +88,14 @@ impl Default for IngestConfig {
         Self {
             min_score: crate::core::scoring::SCORE_MIN_DEFAULT,
             rules: ExcludeRules::default(),
+            llm: None,
+            use_llm: false,
         }
     }
 }
 
 /// 把抓取结果映射成领域实体。
-///
-/// `ScrapedJob` 没有的字段（`hiring_count` / `rejected` / 分数三件套）
-/// 保持默认值：`match_score` 必须由 [`prepare`] 统一填，
-/// 否则会出现「入库了但没分」的脏行。
+/// `ScrapedJob` 没有的字段保持默认值：`match_score` 必须由 [`prepare`] 统一填，否则出现「入库了但没分」的脏行。
 pub fn to_job(s: &ScrapedJob) -> Job {
     Job {
         job_id: s.job_id.trim().to_string(),
@@ -127,7 +135,6 @@ pub fn to_job(s: &ScrapedJob) -> Job {
 }
 
 /// 打分并判定是否入库。
-///
 /// 顺序不可调换（对齐 `backend/app/scorer.py:612 Scorer.reject` 的调用口径）：
 /// 1. 文本字段清洗（全空白视为没抓到）
 /// 2. 必要字段校验（`job_id` 为空则根本无法去重）
@@ -162,9 +169,7 @@ pub fn prepare(s: &ScrapedJob, profile: &Profile, cfg: &IngestConfig) -> IngestV
     );
     let RuleScore { score, reason, .. } = rule.clone();
 
-    // 成立年数与 HR 活跃度必须一并传入：`exclude_founded_below` /
-    // `exclude_hr_active_days` 两条规则的判定完全依赖它们，
-    // 漏传会让这两条规则静默失效（默认配置下不排除，所以不会报错）。
+    // 成立年数与 HR 活跃度必须一并传入：`exclude_founded_below` / `exclude_hr_active_days` 完全依赖它们，漏传则这两条规则静默失效（默认配置下不报错）。
     let input = JobInput {
         company: job.company.as_deref(),
         title: job.title.as_deref(),
@@ -182,9 +187,7 @@ pub fn prepare(s: &ScrapedJob, profile: &Profile, cfg: &IngestConfig) -> IngestV
     }
 
     // 门槛判定必须走 `RuleScore::passes`：它同时检查「无 JD 否决」。
-    // 这里原先只比 `score < cfg.min_score`，而 `rejected_no_jd` 的岗位在
-    // 薪资与经验都匹配时能拿到 57~72 分，门槛调到 70 以下就会被静默入库，
-    // 直接违反 SPEC-002 第 3.1 节「无 JD 一律判不入库」。
+    // 只比 `score < cfg.min_score` 时，无 JD 岗位（薪资经验匹配可拿 57~72 分）在门槛 <70 时被静默入库，违反 SPEC-002 第 3.1 节。
     if !rule.passes(cfg.min_score) {
         return IngestVerdict::BelowThreshold {
             score,
@@ -204,10 +207,7 @@ pub fn prepare(s: &ScrapedJob, profile: &Profile, cfg: &IngestConfig) -> IngestV
     })
 }
 
-/// 文本清洗：去首尾空白，空白串归一成 `None`。
-///
-/// Boss 的 DOM 里空元素会给出 `Some("")` 或 `Some(" ")`，
-/// 直接入库会让前端显示成空块，而不是「未抓取」。
+/// 文本清洗：去首尾空白，空白串归一成 `None`——否则前端显示空块而不是「未抓取」。
 pub fn normalize(job: &mut Job) {
     for f in [
         &mut job.title,
@@ -248,11 +248,7 @@ fn blank_option(v: &Option<String>) -> bool {
     v.as_ref().map(|s| s.trim().is_empty()).unwrap_or(true)
 }
 
-/// 写入 `jd_decisions` 的一条决策（纯数据，不含任何存储细节）。
-///
-/// 本模块仍然是纯函数：这里只**构造**要写的内容，真正落库由调用方通过
-/// [`IngestPort::record`](crate::core::sidecar::session::IngestPort::record)
-/// 注入的端口完成。这样「什么算一条决策」可以单测，「怎么写进去」留在 infra。
+/// 写入 `jd_decisions` 的一条决策（纯数据）。这里只**构造**内容，落库由调用方经 [`IngestPort::record`](crate::core::sidecar::session::IngestPort::record) 注入的端口完成。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionNote {
     pub platform: String,
@@ -260,9 +256,8 @@ pub struct DecisionNote {
     pub company_job: String,
     /// `accept` / `reject` / `skip`
     pub decision: &'static str,
-    /// 稳定的规则标识（`weekend` / `name_word` / `sensitive` / …），用于回答
-    /// 「到底被哪条规则否掉」。**不是**从 `reason` 文本反推的——那会在改一次
-    /// 文案时静默失配。不入库（`DecisionRecord` 字段零变化），只进 `reason`。
+    /// 稳定的规则标识（`weekend` / `name_word` / `sensitive` / …），用于回答「到底被哪条规则否掉」。
+    /// **不是**从 `reason` 文本反推的——改一次文案就静默失配。`DecisionRecord` 字段零变化，只进 `reason`。
     pub rule: &'static str,
     /// 给人看的一句话
     pub reason: String,
@@ -281,24 +276,11 @@ impl DecisionNote {
     }
 }
 
-/// 把一条判定结论翻译成决策日志条目。
-///
-/// **每种结论都必须有去处**，否则前端筛选档会静默变空——这正是本次要修的 bug：
-/// 生产路径上 `reject` / `accept` 从未被写过，决策日志里只剩 `rescore`。
-///
-/// - 入库 → `accept`，`new_score` 是入库分
-/// - 硬规则否决 → `reject`，`reason` 带规则名与规则分
-/// - 其余（低于门槛 / 缺字段）→ `skip`，前端归到「其它」档
-///
-/// 用 `skip` 而不是把门槛不足也记成 `reject`：用户点「排除」筛选时想看的是
-/// **规则判死的**岗位，把分数不够的混进去会让「为什么这个岗位被排除」更难回答。
-///
-/// `rule` 是 `IngestVerdict::Rejected` 里的规则标识，由调用方在构造否决结论时
-/// 就给准（规则否决 / 卡片规则 / 敏感库 / 空 JD …）。这里只负责把它并进 `reason`
-/// 的第一段。
+/// 把一条判定结论翻译成决策日志条目。**每种结论都必须有去处**，否则前端筛选档静默变空（此前生产路径 `reject` / `accept` 从未写入，日志里只剩 `rescore`）。
+/// 入库→`accept`；硬规则否决→`reject`；其余→`skip`（用户点「排除」想看的是**规则判死**的岗位，分数不够的混进去更难回答）。
+/// `rule` 由调用方在构造否决结论时就给准，这里只负责并进 `reason` 第一段。
 pub fn decision_note(s: &ScrapedJob, verdict: &IngestVerdict) -> DecisionNote {
-    // 被否决时 `IngestVerdict` 里不带 Job（规则否决发生在打分成功之前），
-    // 所以平台与公司/岗位取自原始抓取结果，走与 `prepare` 同一套归一化。
+    // 被否决时 `IngestVerdict` 里不带 Job（规则否决发生在打分前），平台与公司/岗位取自原始抓取结果，走与 `prepare` 同一套归一化。
     let job = {
         let mut j = to_job(s);
         normalize(&mut j);
@@ -338,11 +320,8 @@ pub fn decision_note(s: &ScrapedJob, verdict: &IngestVerdict) -> DecisionNote {
     }
 }
 
-/// `IngestVerdict::Rejected.rule` 里可能带参数（`prescan:weekend`、`sensitive:stored`），
-/// 决策日志只需要前半段的规则标识。
-///
-/// 认不出来的规则名（调用方自造的）一律落到 `"rule"`：宁可粗一档，也不能让
-/// 某个未来的否决结论在决策日志里静默变成空标识。
+/// `IngestVerdict::Rejected.rule` 可能带参数（`prescan:weekend`、`sensitive:stored`），决策日志只取前半段规则标识。
+/// 认不出来的规则名一律落 `"rule"`：宁可粗一档，也不能让否决结论在日志里静默变成空标识。
 fn rule_ident(rule: &str) -> &'static str {
     const KNOWN: &[&str] = &[
         "weekend",
@@ -365,13 +344,7 @@ fn rule_ident(rule: &str) -> &'static str {
 }
 
 /// 卡片阶段就做出结论的预筛结果。
-///
-/// 目的只有一个：**别为一条注定要扔的岗位打开详情页**。详情页每条 3~6 秒，
-/// 一次运行上百条，省下来的是分钟级的时间。
-///
-/// 但预筛必须**保守**：宁可多开一次详情页，也不能把本该入库的岗位扔掉。
-/// 所以这里只判「不依赖 JD 就能定论」的条件，凡是 JD 相关的规则一律留到
-/// 详情页之后的 [`prepare`]。
+/// 目的：**别为注定要扔的岗位打开详情页**（每条 3~6 秒）。但预筛必须**保守**：只判「不依赖 JD 就能定论」的条件，JD 相关规则一律留到 [`prepare`]。
 #[derive(Debug, Clone)]
 pub enum PreScan {
     /// 卡组里已经有同 `job_id` 的卡片：详情抓一次就够
@@ -396,9 +369,7 @@ impl PreScan {
     }
 
     /// 写进 `IngestVerdict::Rejected.rule` 的标识。
-    ///
-    /// 敏感库与卡片规则必须是**两个不同的口径**（用户裁决里它们分别统计），
-    /// 卡片规则再带上具体规则名——否则决策日志里只会剩一个笼统的「被预筛否掉」。
+    /// 敏感库与卡片规则是**两个不同的口径**（用户裁决里分别统计），卡片规则再带具体规则名，否则日志只剩笼统的「被预筛否掉」。
     pub fn rule_ident(&self) -> String {
         match self {
             PreScan::Duplicate => "duplicate".to_string(),
@@ -410,15 +381,8 @@ impl PreScan {
 }
 
 /// 卡片阶段的预筛。
-///
-/// `sensitive` 由调用方注入（core 不直接碰数据库，保持纯函数可测）：
-/// 传入 `|platform, company, title| -> Option<(reason, stored)>`。
-///
-/// **为什么不自己写一套规则判断**：硬规则的判定顺序决定用户看到的排除文案
-/// （`rules.rs` 顶部明写「顺序不可重排」）。这里直接拿空 JD 跑一遍完整的
-/// [`reject`]，只会命中「不依赖 JD」的那几条；凡是需要 JD 才能判的规则
-/// 在空 JD 下必然不命中，等价于自动跳过。这样以后给 `reject` 增删规则时，
-/// 预筛不会与它悄悄分叉。
+/// `sensitive` 由调用方注入（core 不直接碰数据库，保持纯函数可测）。
+/// 不自写规则判断：拿空 JD 跑一遍完整 [`reject`]，需要 JD 的规则必然不命中，等价自动跳过——以后 `reject` 增删规则时预筛不会悄悄分叉。
 pub fn prescan<F>(s: &ScrapedJob, cfg: &IngestConfig, mut sensitive: F) -> Option<PreScan>
 where
     F: FnMut(&str, Option<&str>, Option<&str>) -> Option<(String, bool)>,
@@ -492,10 +456,7 @@ mod tests {
         assert!(j.match_score.is_none(), "打分必须由 prepare 统一填");
     }
 
-    /// 判定 → 决策日志条目的翻译必须**每种结论都有去处**。
-    ///
-    /// 这条链此前整段缺失：生产路径上 `reject` / `accept` 从未写入，
-    /// 界面决策日志里只剩 `rescore`，用户问「这个岗位为什么被排除」时无从回答。
+    /// 判定 → 决策日志条目的翻译必须**每种结论都有去处**（此前链路缺失，日志里只剩 `rescore`）。
     #[test]
     fn decision_note_maps_every_verdict() {
         let s = good();
@@ -590,10 +551,7 @@ mod tests {
 
     #[test]
     fn prepare_blocks_no_jd_even_when_threshold_is_low() {
-        // 回归：这里原先只比 `score < min_score`，漏掉了 `rejected_no_jd`。
-        // 无 JD 岗位在薪资与经验都匹配时可拿到 57~72 分，门槛调到 70 以下
-        // 就会被静默入库，违反 SPEC-002 第 3.1 节。把门槛压到 0 是最强对照：
-        // 分数门槛完全不设限，仍必须被「无 JD 否决」挡住。
+        // 回归：原先只比 `score < min_score`，漏掉 `rejected_no_jd`。门槛压到 0 是最强对照：分数不设限仍必须被「无 JD 否决」挡住。
         let mut s = good();
         s.jd_text = Some("   ".into());
         let cfg = IngestConfig {

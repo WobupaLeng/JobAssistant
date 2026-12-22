@@ -1,10 +1,5 @@
 //! 敏感库命令层：抽屉里的「搜索 / 按类型筛 / 移出所选」。
-//!
-//! **职责边界**（AGENTS.md 2.2）：本模块只做「收参数 → 调 core → 错误转字符串」。
-//! 敏感库怎么建、卡片阶段怎么命中，全在 `core::scrape::make_lookup` 与
-//! `core::infra::sqlite` 里；这里的 `kind` / `keyword` 只是把查询条件原样下推。
-//!
-//! 对应旧版 `web/src/api.ts` 的 `sensitive()` 与 `deleteSensitive(ids)`。
+//! 职责边界（AGENTS.md 2.2）：敏感库怎么建、卡片阶段怎么命中，全在 `core::scrape::make_lookup` 与 `core::infra::sqlite`；这里只是把 `kind` / `keyword` 查询条件原样下推。对应旧版 `web/src/api.ts` 的 `sensitive()` 与 `deleteSensitive(ids)`。
 
 use crate::commands_db::{store_err, with_store, CmdResult, StoreState};
 use crate::core::domain::store_ports::{
@@ -13,9 +8,7 @@ use crate::core::domain::store_ports::{
 use serde::{Deserialize, Serialize};
 
 /// 敏感库查询入参。
-///
-/// `kind` 取 `all` / `stored` / `rejected`（旧版抽屉的三个按钮）；
-/// 未知值按「全部」处理——抽屉里多一个标签不该让整屏报错。
+/// `kind` 取 `all` / `stored` / `rejected`（旧版抽屉的三个按钮）；未知值按「全部」处理——抽屉里多一个标签不该让整屏报错。
 #[derive(Debug, Deserialize)]
 pub struct SensitiveListArgs {
     pub platform: Option<String>,
@@ -43,9 +36,7 @@ impl SensitiveListArgs {
 }
 
 /// 敏感库一页：`items` + **按同一套条件算出的** `total`。
-///
-/// `total` 必须和 items 走同一个 WHERE，否则抽屉标题会写成「154 条」而列表
-/// 只有 20 条（分页后连翻都翻不完），用户会以为数据丢了。
+/// `total` 必须和 items 走同一个 WHERE，否则抽屉标题写「154 条」而列表只有 20 条，用户会以为数据丢了。
 #[derive(Debug, Serialize)]
 pub struct SensitivePage {
     pub items: Vec<SensitiveRecord>,
@@ -68,9 +59,7 @@ pub fn sensitive_list(
 }
 
 /// 移出所选条目的入参。
-///
-/// 旧版是 `deleteSensitive(ids: number[])`，这里是尽量贴近的 `ids`；
-/// 同时接受 `{"ids": [...]}` 与裸数组之外的常见驼峰写法。
+/// 旧版是 `deleteSensitive(ids: number[])`，这里是尽量贴近的 `ids`；同时接受 `{"ids": [...]}` 与裸数组之外的常见驼峰写法。
 #[derive(Debug, Deserialize)]
 pub struct SensitiveRemoveArgs {
     #[serde(default)]
@@ -78,8 +67,7 @@ pub struct SensitiveRemoveArgs {
 }
 
 impl SensitiveRemoveArgs {
-    /// 去重并丢掉非正 id：SQLite 的 rowid 从 1 开始，0/负数不可能命中，
-    /// 留着它们只会让「移出 N 条」的回执数字虚高。
+    /// 去重并丢掉非正 id：SQLite 的 rowid 从 1 开始，0/负数不可能命中，留着只会让「移出 N 条」的回执数字虚高。
     fn clean(self) -> Vec<i64> {
         let mut out: Vec<i64> = Vec::new();
         for id in self.ids {
@@ -99,7 +87,6 @@ pub struct RemoveReply {
 }
 
 /// 把所选条目移出敏感库。
-///
 /// 空列表直接回 0，不去碰数据库：用户只是点了个没选中的按钮。
 #[tauri::command]
 pub fn sensitive_remove(

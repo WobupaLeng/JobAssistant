@@ -1,58 +1,39 @@
 //! 抓取命令层：前端 ↔ Python sidecar 流程的唯一入口。
-//!
-//! **职责边界**（AGENTS.md 2.2）：本模块只做三件事——接收参数、调用 core 的
-//! [`SidecarSession`] 与 [`crate::core::scrape`]、把错误转成前端可读的字符串。
-//! 会话怎么起、崩溃重启几次、敏感库怎么查，全部在 **`core::scrape`** 里；
-//! 打分、排除规则、去重全部在 `core/sidecar/ingest.rs` 里。这里一行领域规则都不写。
-//!
-//! 进程模型：sidecar 是 `jobassistant-app` 的子进程，前端只通过 `invoke()`
-//! 间接驱动。进程崩溃由消费线程上报退出码，**重启策略在 `core::scrape`**
-//! （SPEC-002 第 7 节要求崩溃后自动重启一次，超过一次就停下来报原因，
-//! 避免「崩了立刻重启、立刻再崩」的死循环）；本层只负责：读快照 → 叫 core
-//! 判定 → 执行/写回进度。
-//!
-//! 进程级互斥（`LAST_SPEC` / `RESTART_LOCK`）留在这里，因为它们是「进程全局」
-//! 而不是领域规则：`core` 不得持有 Tauri 生命周期里的状态。
+//! 只做「接收参数 → 调 core 的 [`SidecarSession`] / [`crate::core::scrape`] → 错误转字符串」；会话起停、重启策略在 `core::scrape`，打分/排除/去重在 `core/sidecar/ingest.rs`，本层一行领域规则都不写。
+//! 进程级互斥（`LAST_SPEC` / `RESTART_LOCK`）留在这里：它们是「进程全局」状态，`core` 不得持有 Tauri 生命周期里的状态。
 
 use std::sync::{Arc, Mutex};
 
 use crate::core::scoring::SCORE_MIN_DEFAULT;
 use crate::core::scrape::{self, ScrapeJobSpec};
 use crate::core::sidecar::ingest::IngestVerdict;
-use crate::core::sidecar::protocol::Command;
+use crate::core::sidecar::protocol::{Command, Expectation};
 use crate::core::sidecar::session::{
     ScrapeProgress, SessionUpdate, SidecarSession,
 };
+use crate::core::domain::app_config::{DEFAULT_SCORE_MODE, KEY_SCORE_MODE};
 use crate::core::domain::store_ports::ConfigStore;
+use crate::core::infra::llm::HttpLlmClient;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands_db::{store_err, store_handle, with_store, StoreState};
+use crate::commands_db::{store_err, store_handle, with_store, LlmState, StoreState};
 
 /// 抓取会话句柄。
-///
-/// `Mutex<Option<...>>`：会话只在用户点「开始抓取」时创建（那时才拉起 Python），
-/// 停止或重新开始时要能彻底回收子进程，否则 python 会占着浏览器 profile。
+/// `Mutex<Option<...>>`：会话只在用户点「开始抓取」时创建，停止或重开时须彻底回收子进程，否则 python 会占着浏览器 profile。
 pub struct ScrapeState(pub Mutex<Option<SidecarSession>>);
 
 static LAST_SPEC: Mutex<Option<ScrapeJobSpec>> = Mutex::new(None);
 
-// 放在静态区而不是 `ScrapeState` 里，是为了让「读快照 + 写回写」的判定
-// 只有一条路径（`maybe_restart`），不必同时锁 `ScrapeState` 的两个字段
-// ——那把锁正被 `scrape_drain` / `scrape_progress` 高频争用。
-//
-// `std::sync::Mutex::new` 是 const fn，可以放进 static。
+// 放在静态区而不是 `ScrapeState` 里：重启判定只走一条路径（`maybe_restart`），不必同时锁被 `scrape_drain` / `scrape_progress` 高频争用的会话锁。
 static RESTART_LOCK: Mutex<()> = Mutex::new(());
 
-/// 崩溃后自动重启一次；已重启过或用户主动停止时什么都不做。
-///
-/// 返回重启后的新 pid（`Some` 表示确实重启了）。
-///
-/// 「要不要重启」的判定全部在 [`crate::core::scrape::plan_restart`] 里，本函数
-/// 只负责执行：重启要真起进程，没法在单测里跑，而判断本身是最容易写错的地方。
+/// 崩溃后自动重启一次；已重启过或用户主动停止时什么都不做。返回重启后的新 pid（`Some` 表示确实重启了）。
+/// 「要不要重启」的判定在 [`crate::core::scrape::plan_restart`] 里，本函数只负责执行（真起进程没法在单测里跑）。
 fn maybe_restart(
     state: &ScrapeState,
     store: &tauri::State<'_, StoreState>,
+    llm_snap: &Option<Arc<HttpLlmClient>>,
     code: Option<i32>,
     stderr: &str,
 ) -> CmdResult<Option<u32>> {
@@ -80,12 +61,11 @@ fn maybe_restart(
             Ok(None)
         }
         scrape::RestartPlan::Restart(spec) => {
-            // 先回收旧进程：两个 python 抢同一个浏览器 profile 会直接失败。
-            // 崩溃时旧子进程已经没了，但 stdin/stdout 句柄仍被 `SidecarHandle` 持有，
-            // 不关掉下一次 spawn 拿不到 profile 锁。
+            // 先回收旧进程：崩溃时子进程已没了，但 stdin/stdout 句柄仍被 `SidecarHandle` 持有，不关掉下一次 spawn 拿不到 profile 锁。
             session.shutdown();
             let progress = session.progress_handle();
-            match scrape::launch_session(&spec, Arc::clone(&store)) {
+            let llm_client = scrape::llm_for_spec(&spec, llm_snap);
+            match scrape::launch_session(&spec, Arc::clone(&store), llm_client) {
                 Ok(mut fresh) => match scrape::restart_session(
                     &mut fresh,
                     &spec,
@@ -118,8 +98,7 @@ impl ScrapeState {
     }
 }
 
-/// Drop 时关停子进程：应用退出若留下 python，下次启动 patchright 会报
-/// 「profile 正被使用」。
+/// Drop 时关停子进程：应用退出若留下 python，下次启动 patchright 会报「profile 正被使用」。
 impl Drop for ScrapeState {
     fn drop(&mut self) {
         if let Ok(mut g) = self.0.lock() {
@@ -132,10 +111,7 @@ impl Drop for ScrapeState {
 
 type CmdResult<T> = Result<T, String>;
 
-/// 关键词缺省值。
-///
-/// 放在命令层而不是 core：这是**界面默认值**，不是领域规则。core 只在
-/// `ScrapeJobSpec` 里接收「最终要抓什么」。
+/// 关键词缺省值。放在命令层而不是 core：这是**界面默认值**，不是领域规则。
 const DEFAULT_KEYWORDS: [&str; 3] = ["Java", "Spring Cloud", "后端开发"];
 
 /// 解析 sidecar 目录：exe 同级优先，其次仓库开发树。
@@ -154,9 +130,7 @@ fn exe_dir() -> Option<std::path::PathBuf> {
 // ---------- 前端结构（契约真源，见 AGENTS.md 3.1） ----------
 
 /// `scrape_start` 的入参。
-///
-/// **`alias` 不能删**：前端发驼峰（`minScore` / `maxJd`），Rust 字段是蛇形，
-/// serde 对未知字段不报错——少了 alias 门槛会被静默丢弃。
+/// **`alias` 不能删**：前端发驼峰（`minScore` / `maxJd`），serde 对未知字段不报错——少了 alias 门槛会被静默丢弃。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ScrapeArgs {
@@ -166,6 +140,9 @@ pub struct ScrapeArgs {
     pub max_jd: Option<u32>,
     #[serde(default, alias = "minScore")]
     pub min_score: Option<u8>,
+    /// 界面「按求职期望搜索」开关。开启时用账号里配置的期望职位名替换本次搜索词。
+    #[serde(default, alias = "useExpectations")]
+    pub use_expectations: Option<bool>,
 }
 
 /// `scrape_start` 的回执。
@@ -261,8 +238,7 @@ pub fn to_update_reply(u: SessionUpdate) -> UpdateReply {
             }
         }
         SessionUpdate::Log { level, msg } => {
-            // 环形缓冲在 `core::sidecar::session` 收帧时就已写入（空闲态也要可见），
-            // 这里只负责把增量回给前端，不再重复 push。
+            // 环形缓冲在 `core::sidecar::session` 收帧时已写入（空闲态也要可见），这里只负责把增量回给前端，不再重复 push。
             UpdateReply::Log { level, msg }
         }
         SessionUpdate::Login { state, msg } => UpdateReply::Login { state, msg },
@@ -282,16 +258,17 @@ pub fn scrape_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, ScrapeState>,
     store: tauri::State<'_, StoreState>,
+    llm: tauri::State<'_, LlmState>,
     args: ScrapeArgs,
 ) -> CmdResult<ScrapeReply> {
     use tauri::Manager;
 
     let store = store_handle(&store)?;
+    // 大模型客户端快照：未配置密钥时为 None，抓取照常以规则运行。
+    let llm_arc = llm.0.lock().ok().and_then(|g| g.clone());
     let script_dir = resolve_script_dir(exe_dir())?;
 
-    // C12：筛选条件持久化在 scrape_defaults，前端不重发全部筛选——
-    // 开抓时后端自己读出来，快照进 spec（崩溃重启照原样重发）。
-    // 映射是领域规则，在 core::scrape::filters 里；这里只搬键值对。
+    // C12：筛选条件持久化在 scrape_defaults，开抓时后端自己读出来快照进 spec（崩溃重启照原样重发）；映射是领域规则，在 core::scrape::filters 里。
     let defaults = crate::core::domain::app_config::collect_scrape_defaults(
         &store.config_pairs().map_err(store_err)?,
     );
@@ -309,6 +286,38 @@ pub fn scrape_start(
         keywords
     };
 
+    // 「按求职期望搜索」：确保会话活着（复用已登录浏览器，没有就临时起一个只开浏览器的会话），
+    // 向 sidecar 拉一次账号配置的期望职位名**替换**本次搜索词；严格语义——拉取失败或没配期望直接报错，静默退回手填词会让搜错无从排查。
+    let keywords = if args.use_expectations.unwrap_or(false) {
+        let handle = {
+            let mut guard = state.0.lock().map_err(|_| "抓取锁已中毒".to_string())?;
+            scrape::ensure_session_locked(&mut guard, script_dir.clone(), Arc::clone(&store))?;
+            guard
+                .as_ref()
+                .expect("ensure_session_locked 刚刚已保证存在")
+                .handle_clone()
+        };
+        // 锁外等回执：期望列表要等一次网络往返，持锁等待会饿死进度轮询。
+        let data = handle
+            .request(&Command::ExpectationList, std::time::Duration::from_secs(30))
+            .map_err(|e| format!("拉取求职期望失败：{e}"))?;
+        let items: Vec<Expectation> = serde_json::from_value(
+            data.get("items").cloned().unwrap_or(serde_json::Value::Null),
+        )
+        .map_err(|e| format!("求职期望回执解析失败：{e}"))?;
+        let names: Vec<String> = items
+            .into_iter()
+            .map(|e| e.name.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
+        if names.is_empty() {
+            return Err("账号未配置求职期望，无法按期望搜索".to_string());
+        }
+        names
+    } else {
+        keywords
+    };
+
     // 越界门槛直接拒绝：静默 clamp 会让「门槛 200 分却抓到一批」无法解释
     let min_score = args.min_score.unwrap_or(SCORE_MIN_DEFAULT);
     if min_score > crate::core::scoring::SCORE_MAX {
@@ -318,6 +327,12 @@ pub fn scrape_start(
         ));
     }
 
+    // 抓取链路用不用大模型由配置页「打分通道」（score_mode）决定——面板不放第二个开关，两处开关打架曾致「配置页选了 llm、抓取却全走规则」。
+    let use_llm = store
+        .get_config(KEY_SCORE_MODE, DEFAULT_SCORE_MODE)
+        .map(|v| v.trim() == "llm")
+        .map_err(store_err)?;
+
     let spec = ScrapeJobSpec {
         script_dir,
         platform: args.platform.clone().unwrap_or_else(|| "boss".to_string()),
@@ -326,20 +341,20 @@ pub fn scrape_start(
         min_score,
         filters: scrape::filters_from_defaults(&defaults),
         rules: scrape::exclude_rules_from_defaults(&defaults),
+        use_llm,
     };
 
-    // 会话活着就**复用**：它手里已经是一个登着 Boss 的浏览器，杀掉重开会把
-    // 用户逼回去重新扫码（用户报：开始抓取会关闭浏览器再次打开登录）。
-    // 只有进程真的没了（首次 / 崩溃后）才拉新进程——两个 python 抢同一个
-    // 浏览器 profile 会直接失败，所以「复用」这一支绝不能出现第二个进程。
-    // 复用分支只在锁内做「发命令」，因为启动新进程要等 sidecar 发 ready
-    // （最长十几秒，期间聊天命令都在等同一把锁）。
+    // 会话活着就**复用**：它手里已是一个登着 Boss 的浏览器，杀掉重开会把用户逼回去重新扫码。
+    // 只有进程真的没了（首次/崩溃后）才拉新进程——两个 python 抢同一个浏览器 profile 会直接失败，**「复用」这一支绝不能出现第二个进程**。
+    // 复用分支只在锁内「发命令」：启动新进程要等 sidecar ready（最长十几秒，期间聊天命令都等同一把锁）。
     let reused = {
         let guard = state.0.lock().map_err(|_| "抓取锁已中毒".to_string())?;
         match guard.as_ref() {
             Some(s) if s.is_alive() => {
                 // 门槛 / 排除词是 Rust 侧入库口径，换一轮就要换一份。
-                s.set_ingest(scrape::ingest_config_for(&spec));
+                let mut icfg = scrape::ingest_config_for(&spec);
+                icfg.llm = scrape::llm_for_spec(&spec, &llm_arc);
+                s.set_ingest(icfg);
                 s.send(&spec.start_command())
                     .map_err(|e| format!("发送抓取命令失败：{e}"))?;
                 Some(s.pid())
@@ -358,7 +373,8 @@ pub fn scrape_start(
             if let Some(mut old) = stale {
                 old.shutdown();
             }
-            let mut session = scrape::launch_session(&spec, store)?;
+            let llm_client = scrape::llm_for_spec(&spec, &llm_arc);
+            let mut session = scrape::launch_session(&spec, store, llm_client)?;
             let pid = session.pid();
             if let Err(e) = session.send(&spec.start_command()) {
                 session.shutdown();
@@ -370,8 +386,7 @@ pub fn scrape_start(
         }
     };
 
-    // 前端需要拿到窗口句柄来收事件推送；这里只做「让 app 保持存活」的兜底，
-    // 真正的进度轮询走 scrape_progress，避免依赖 Tauri 事件通道是否被前端监听。
+    // 拿一次窗口句柄让 app 保持存活；真正的进度轮询走 scrape_progress，不依赖 Tauri 事件通道是否被前端监听。
     let _ = app.get_webview_window("main");
 
     let max_jd = spec.max_jd;
@@ -419,14 +434,12 @@ pub fn scrape_progress(state: tauri::State<'_, ScrapeState>) -> ProgressReply {
 }
 
 /// 取走自上次调用以来的全部增量（最多 `limit` 条，避免一次拉爆界面）。
-///
-/// **崩溃重启挂在这里**：`Exited` 是由这个函数冒泡给前端的，front 收到它才
-/// 知道抓取结束了。如果在别处（例如 `scrape_progress`）重启，前端会先看到
-/// 「进程已退出」，之后再怎么刷新都只是「还在抓」，日志与状态对不上。
+/// **崩溃重启挂在这里**：`Exited` 由这里冒泡给前端；若在别处（如 `scrape_progress`）重启，前端会先看到「进程已退出」再看到「还在抓」，日志与状态对不上。
 #[tauri::command]
 pub fn scrape_drain(
     state: tauri::State<'_, ScrapeState>,
     store: tauri::State<'_, StoreState>,
+    llm: tauri::State<'_, LlmState>,
     limit: Option<u32>,
 ) -> Vec<UpdateReply> {
     let cap = limit.unwrap_or(50).clamp(1, 500) as usize;
@@ -458,7 +471,8 @@ pub fn scrape_drain(
         }
     }
     if let Some((code, stderr)) = crash {
-        if let Ok(Some(pid)) = maybe_restart(&state, &store, code, &stderr) {
+        let llm_snap = llm.0.lock().ok().and_then(|g| g.clone());
+        if let Ok(Some(pid)) = maybe_restart(&state, &store, &llm_snap, code, &stderr) {
             out.push(UpdateReply::Restarted { pid });
         }
     }
@@ -476,7 +490,6 @@ pub fn login_start(
     let script_dir = resolve_script_dir(exe_dir())?;
     let store = store_handle(&store)?;
     let mut guard = state.0.lock().map_err(|_| "抓取锁已中毒".to_string())?;
-    // 登录也需要一个活着的 sidecar
     let pid = scrape::ensure_session_locked(&mut guard, script_dir, store)?;
     let s = guard.as_ref().expect("刚刚已保证存在");
     s.send(&Command::LoginStart { platform })
@@ -500,9 +513,7 @@ pub struct LoginStatusReply {
 }
 
 /// 把 `session.open` 回执翻译成登录态。
-///
-/// sidecar 的 `_run_session_open` 回 `{"logged_in": bool, "state": "logged_in"|"no_login"}`，
-/// 这里只做字段归一，判定逻辑一行都不重复写。
+/// sidecar 回 `{"logged_in": bool, "state": "logged_in"|"no_login"}`，这里只做字段归一，判定逻辑一行都不重复写。
 pub fn parse_login_state(platform: &str, reply: &serde_json::Value) -> LoginStatusReply {
     let logged_in = reply
         .get("logged_in")
@@ -537,13 +548,8 @@ pub fn parse_login_state(platform: &str, reply: &serde_json::Value) -> LoginStat
 }
 
 /// 查当前登录态。
-///
-/// **不新增 sidecar 命令**：`Command::SessionOpen{page:None}` 的回执里已经带了
-/// 登录态，协议文件（`core/sidecar/protocol.rs`）因此不需要改。失败时降级为
-/// `unknown` 而不是报错——登录态查不到不该让整个页面红屏。
-///
-/// `async`：要等一条 sidecar 回执。同步命令由 Tauri 放在主线程上跑，
-/// 一次「几秒钟」的登录查询就足以让窗口在查询期间拖不动。
+/// **不新增 sidecar 命令**：`SessionOpen{page:None}` 的回执已带登录态；失败时降级为 `unknown` 而不是报错——登录态查不到不该让整个页面红屏。
+/// `async`：要等一条 sidecar 回执；同步命令由 Tauri 放主线程跑，几秒的查询足以让窗口在查询期间拖不动。
 #[tauri::command]
 pub async fn login_status(
     state: tauri::State<'_, ScrapeState>,
@@ -554,10 +560,7 @@ pub async fn login_status(
     let store_arc = store_handle(&store)?;
     // 标记是库内状态，与本次 sidecar 查询成败无关：两个分支都要填。
     let saved = login_marker_saved(store_arc.as_ref(), &platform);
-    // 被动查询：sidecar 不在线（无会话 / 子进程已退出）时直接降级返回，
-    // **不 spawn、不 session.open、不拉起 Chrome**。前端 5s tick 会反复调用本命令，
-    // 若在此处 ensure_session_locked，就会形成 sidecar/Chrome 循环拉起。
-    // 拉起浏览器只属于「登录 / 抓取」的主动路径（login_start / scrape_start）。
+    // 被动查询：sidecar 不在线时直接降级返回，**不 spawn、不 session.open、不拉起 Chrome**——前端 5s tick 反复调用本命令，ensure_session_locked 会形成 sidecar/Chrome 循环拉起；拉起浏览器只属于「登录 / 抓取」的主动路径。
     let handle = {
         let guard = state.0.lock().map_err(|_| "抓取锁已中毒".to_string())?;
         match guard.as_ref().map(|s| s.handle_clone()) {
@@ -584,9 +587,7 @@ pub async fn login_status(
         Ok(data) => {
             let mut reply = parse_login_state(&platform, &data);
             reply.saved = saved;
-            // 查询结论写回 progress：session.open 的回执**不会**触发 login.state
-            // 事件，不写回的话 lib.rs 的 login-state watcher 永远播不出这次查询
-            // 结果。unknown 是查询失败的降级值，不得覆盖已知登录态。
+            // 查询结论写回 progress：session.open 回执不触发 login.state 事件，不写回的话 login-state watcher 播不出这次结果；unknown 是降级值，不得覆盖已知登录态。
             if reply.state != "unknown" {
                 if let Ok(guard) = state.0.lock() {
                     if let Some(session) = guard.as_ref() {
@@ -618,19 +619,13 @@ pub struct LoginSaveReply {
 }
 
 /// 收尾登录流程：把「已登录」这个结论落到配置表。
-///
-/// 为什么不下发 `login.save`：sidecar 的 `handle()` 不认识这条命令，会回
-/// `UNKNOWN_CMD`；而协议文件本 lane 禁改。而**真正的 cookie 早已由
-/// patchright 的持久化 profile 落盘**——用户下次启动仍然是登录态，
-/// 所以这里只需要记一个可见的标记，供界面显示与 `logout` 清除。
+/// 不下发 `login.save`（sidecar 不认识该命令，回 UNKNOWN_CMD）；真正的 cookie 早已由 patchright 持久化 profile 落盘，这里只记一个可见标记供界面显示与 `logout` 清除。
 pub fn login_marker_key(platform: &str) -> String {
     format!("platform_login:{platform}")
 }
 
-/// 读登录标记：`login_save` 写 `"saved"`，`logout` 清成空串。
-///
-/// 非空即视为已保存（兼容旧库可能遗留的异值）；读失败降级 `false`——
-/// 与 `login_status` 的降级哲学一致：标记读不到不该让登录态查询报错。
+/// 读登录标记：`login_save` 写 `"saved"`，`logout` 清成空串，非空即视为已保存（兼容旧库遗留异值）。
+/// 读失败降级 `false`：标记读不到不该让登录态查询报错。
 fn login_marker_saved<S: ConfigStore>(store: &S, platform: &str) -> bool {
     store
         .get_config(&login_marker_key(platform), "")
@@ -657,9 +652,7 @@ pub fn login_save(
 }
 
 /// 登出：清掉登录标记 + 关掉 sidecar 持有的浏览器 profile。
-///
-/// 真正的 cookie 在 Chrome profile 里，只有关掉 sidecar（它独占着 profile）
-/// 才能保证「下次打开是未登录」。用户点登出的语义就是「我要重新扫码」。
+/// 真正的 cookie 在 Chrome profile 里，只有关掉 sidecar 才能保证「下次打开是未登录」。
 #[tauri::command]
 pub fn logout(
     state: tauri::State<'_, ScrapeState>,
@@ -705,14 +698,8 @@ pub fn scrape_close(state: tauri::State<'_, ScrapeState>) -> CmdResult<()> {
 }
 
 /// 只把浏览器拉起来并报告登录态，不抓岗位。
-///
-/// 界面上的「Boss 消息」与「求职期望」需要活着的 sidecar，但不该强迫用户先跑一次
-/// 抓取——见 [`crate::core::scrape::ensure_session_locked`] 的说明。回执的登录态从
-/// `scrape_progress` 的 `login_state` 字段读，不在这里另起一份状态。
-///
-/// `page` 说明打开哪一页：`"chat"` = Boss 聊天页，省略则不导航。不导航时浏览器
-/// 停在 about:blank，用户点「Boss 消息」看到的是一片空白——所以点开聊天页的入口
-/// 都要带上它。
+/// 界面上的「Boss 消息」与「求职期望」需要活着的 sidecar，但不该强迫用户先跑一次抓取（见 [`crate::core::scrape::ensure_session_locked`]）；回执登录态从 `scrape_progress` 的 `login_state` 读，不另起一份状态。
+/// `page` 打开哪一页：`"chat"` = Boss 聊天页，省略则停在 about:blank——点开聊天页的入口都要带上它。
 #[tauri::command]
 pub fn session_open(
     state: tauri::State<'_, ScrapeState>,
@@ -805,8 +792,7 @@ mod tests {
         }
     }
 
-    /// 前端 `invoke('scrape_start', { args: { keywords, minScore } })` 发的是驼峰。
-    /// 若只认蛇形，门槛会被静默丢弃——界面设了 70 分却按默认门槛入库，是查不出来的错。
+    /// 前端发驼峰 `minScore`；若只认蛇形，门槛会被静默丢弃（查不出来的错）。
     #[test]
     fn scrape_args_accept_camel_case_min_score() {
         let a: ScrapeArgs =
@@ -917,8 +903,7 @@ mod tests {
         }
     }
 
-    /// `saved` 必须读 `platform_login:{platform}` 标记：存过为 true、登出清空为 false。
-    /// 此前硬编码 false，前端永远看不出「已存过」，会重复调 loginSave。
+    /// `saved` 必须读 `platform_login:{platform}` 标记：此前硬编码 false，前端永远看不出「已存过」。
     #[test]
     fn login_marker_saved_follows_save_and_logout() {
         let s = MemConfig::new();

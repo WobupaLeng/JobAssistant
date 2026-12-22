@@ -1,8 +1,5 @@
 //! JSON Lines 编解码与三条读线程：命令序列化、行解析、回执路由、stderr 尾巴、退出等待。
-//!
-//! 从 `process.rs` 搬出（行为零变化）。三条线程（stdout / stderr / waiter）都
-//! 在这里，因为它们共享同一套「行怎么切、怎么丢、怎么冒泡」的判断；
-//! 把这些判断与句柄的状态机分开写，是这次拆分唯一的目的。
+//! 三条线程（stdout / stderr / waiter）共享同一套「行怎么切、怎么丢、怎么冒泡」的判断，集中在这里。
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -16,10 +13,7 @@ use crate::core::sidecar::protocol::{Command as ProtocolCommand, Event, ScrapedJ
 use super::handle::{SidecarEvent, SidecarReply};
 
 /// 把命令序列化成一行 JSON。
-///
-/// 线上格式以 `scraper/sidecar.py::handle` 为准：命令名在 `cmd` 字段，
-/// 参数**平铺**在同一层（`payload.get("keywords")`），没有 `params` 包裹。
-/// `protocol.rs` 的枚举派生格式恰好与此一致，这里再补一个 `id`。
+/// 线上格式以 `scraper/sidecar.py::handle` 为准：命令名在 `cmd` 字段，参数**平铺**在同一层，没有 `params` 包裹；`protocol.rs` 的枚举派生恰好一致，这里补一个 `id`。
 pub fn protocol_line(id: &str, cmd: &ProtocolCommand) -> Result<String, serde_json::Error> {
     let value = serde_json::to_value(cmd)?;
     let mut obj = match value {
@@ -34,13 +28,7 @@ pub fn protocol_line(id: &str, cmd: &ProtocolCommand) -> Result<String, serde_js
 }
 
 /// 读线程对一行的处置结论。
-///
-/// 存在的理由：`Option` 无法区分「这行本来就不该冒泡」（命令回执、未知事件）
-/// 与「这行是坏的」（Python traceback 混进 stdout）。早先读线程用
-/// `parse_line(line).unwrap_or_else(|| Malformed)` 把两者都当失败，结果
-/// `scrape.start` 的回执 `{"id":"c1","ok":true,…}` 会在界面上冒出一条
-/// 「无法解析」——测试却全绿，因为单测只断言了 `is_none()`，
-/// 没覆盖调用方如何解释这个 `None`。
+/// 用枚举而不是 `Option`：必须区分「这行本来就不该冒泡」（命令回执、未知事件）与「这行是坏的」（Python traceback 混进 stdout）。
 #[derive(Debug, Clone)]
 pub enum LineParse {
     /// 一个可冒泡的事件
@@ -59,11 +47,8 @@ pub fn parse_line(line: &str) -> LineParse {
     if !v.is_object() {
         return LineParse::Malformed;
     }
-    // 回执（`{"id":"c1","ok":true,"data":…}`）只有 ok 没有 event，必须整行丢弃：
-    // 协议事件带 `#[serde(tag = "event")]`，缺 event 时反序列化必报 missing field，
-    // 读线程会把它当成 Malformed 冒泡成「无法解析：{"id":"c1",…}」。
-    // 反面同样成立——sidecar 的事件帧里**也**带 ok（`{"event":"log","ok":true}`），
-    // 所以判据是「没有 event 且有 ok」，不能只看 ok 就丢。
+    // 回执（只有 ok 没有 event）必须整行丢弃：事件带 `#[serde(tag = "event")]`，缺 event 反序列化必报 missing field。
+    // 判据是「没有 event 且有 ok」：sidecar 的事件帧里**也**带 ok（`{"event":"log","ok":true}`），不能只看 ok 就丢。
     let event_name = match v.get("event").and_then(|e| e.as_str()) {
         Some(name) => name.to_string(),
         None => return LineParse::Ignore,
@@ -109,12 +94,8 @@ fn json_str(v: &serde_json::Value, key: &str) -> Option<String> {
     v.get(key).and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
-/// 读线程：逐行解析 sidecar 的 stdout。
-///
-/// 这里多做一件事——**回执路由**。带 `id` 无 `event` 的行是某条请求的回执，
-/// 要先在在途表里查一次：命中就投递给等待方并从事件流摘掉，未命中才当
-/// `Ignore` 丢掉。不这样做的话聊天命令永远等不到结果（历史上这些行就是
-/// 被静默丢弃的，见 [`parse_line`] 的注释）。
+/// 读线程：逐行解析 sidecar 的 stdout，并做**回执路由**。
+/// 带 `id` 无 `event` 的行先查在途表：命中投递给等待方并从事件流摘掉，未命中才当 `Ignore` 丢掉——不路由的话聊天命令永远等不到结果。
 pub(super) fn spawn_stdout_reader(
     stdout: ChildStdout,
     tx: Sender<SidecarEvent>,
@@ -127,8 +108,7 @@ pub(super) fn spawn_stdout_reader(
             let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024);
             loop {
                 buf.clear();
-                // 限制单行长度：sidecar 承诺 ≤1 MB，一旦对端违约（比如把
-                // 超长 traceback 打到 stdout），读线程不能无限吃内存
+            // 限制单行长度：sidecar 承诺 ≤1 MB，对端违约（超长 traceback 打到 stdout）时读线程不能无限吃内存
                 let read = reader
                     .by_ref()
                     .take(MAX_LINE_BYTES as u64 + 1)
@@ -156,8 +136,7 @@ pub(super) fn spawn_stdout_reader(
                     break; // 接收端已销毁，收工
                 }
             }
-            // 收工时把所有还在等的请求唤醒：让它们立刻拿到错误，
-            // 而不是各自干等到超时（用户点一下就没反应了，体验更差）
+            // 收工时把所有还在等的请求唤醒：立刻拿到错误，而不是各自干等到超时。
             if let Ok(mut g) = pending.lock() {
                 g.clear();
             }
@@ -167,9 +146,7 @@ pub(super) fn spawn_stdout_reader(
 }
 
 /// 若这一行是某条在途请求的回执，投递并返回 `true`。
-///
-/// 判据与 [`parse_line`] 一致：**有 `id` 且没有 `event`**。sidecar 的普通
-/// 事件帧也可能带 id（回显请求号），所以不能只看 id。
+/// 判据与 [`parse_line`] 一致：**有 `id` 且没有 `event`**——sidecar 的事件帧也可能回显请求号，不能只看 id。
 pub(super) fn route_reply(line: &str, pending: &Mutex<HashMap<String, Sender<SidecarReply>>>) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
         return false;
@@ -200,11 +177,7 @@ pub(super) fn route_reply(line: &str, pending: &Mutex<HashMap<String, Sender<Sid
 }
 
 /// 把回执里的 `error` 抬成一句人话。
-///
-/// `scraper/sidecar.py` 发的是**对象** `{"code": "EXPECT_FAILED", "msg": "..."}`，
-/// 早先这里只认字符串（`as_str()`），于是每个失败帧的原因都被吞成 `None`，
-/// 界面统一显示「sidecar 未给出失败原因」——用户与开发者都拿不到任何线索。
-/// 现在对象形态取 `msg`（没有就用 `code`），字符串形态原样返回。
+/// sidecar 发的是**对象** `{"code": ..., "msg": ...}`，只认字符串会把每个失败帧的原因吞成 `None`；对象取 `msg`（没有用 `code`），字符串原样返回。
 pub(super) fn error_text(err: Option<&serde_json::Value>) -> Option<String> {
     let v = err?;
     if let Some(s) = v.as_str() {

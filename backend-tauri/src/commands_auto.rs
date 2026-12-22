@@ -1,14 +1,6 @@
 //! 自动投递命令层：**前端驱动**的状态机（一次 next = 一个岗位）。
-//!
-//! **为什么没有后台定时线程**：投递节奏必须能被用户随时暂停，而「暂停」
-//! 与「正在等 20 秒」是同一个竞态的两端。后台线程要么 sleep 到点才发现被暂停
-//! （用户感觉按钮慢了一拍），要么需要额外一套取消信号；而这个应用的界面
-//! 本来就每 5 秒刷一次状态，让前端按 `next_at_ms` 到点再调一次 `next`
-//! 更简单、更可观察，也更容易在报告里说清「上一轮为什么停」。
-//!
-//! **节奏规则在 core**（[`crate::core::domain::auto_greet`]）：20 秒基准 ± 5 秒
-//! 随机且下限 15 秒，失败 3 次自动暂停，待投递列表空了就停。命令层只做
-//! 「取岗位 → 生成话术 → 发送 → 标记已投递 → 记账」，一行规则都不写。
+//! 没有后台定时线程：节奏要能随时暂停，后台线程要么 sleep 到点才发现被暂停，要么要一套取消信号；界面本就每 5 秒刷状态，前端按 `next_at_ms` 到点再调 `next` 更简单可观察。
+//! 节奏规则在 core（[`crate::core::domain::auto_greet`]）：20s±5s 随机、下限 15s、失败 3 次自动暂停、队列空即停。命令层只做「取岗位 → 生成话术 → 发送 → 标记已投递 → 记账」，一行规则都不写。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -42,9 +34,7 @@ impl Default for AutoGreetState {
 }
 
 /// 随机源：xorshift64*，用 `AtomicU64` 而不是 `rand` crate。
-///
-/// 不能新增依赖（AGENTS.md / 本 lane 的写权限：`Cargo.toml` 只读），
-/// 而「20 秒 ±5 秒」对随机质量的要求极低——只要不是每次都同一个数就行。
+/// 不能新增依赖（本 lane `Cargo.toml` 只读），「20 秒 ±5 秒」对随机质量要求极低——只要不每次同一个数就行。
 static RNG: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
 
 /// 返回 [0, 1) 的伪随机数。
@@ -100,9 +90,7 @@ impl From<&Job> for AutoJob {
 }
 
 /// 一次投递的结果。
-///
-/// `stage` 让前端能区分「没岗位了」「没找到聊天入口」「发出去被拒」，
-/// 而不是只看到一个 `ok:false` 就去猜。
+/// `stage` 让前端能区分「没岗位了」「没找到聊天入口」「发出去被拒」，而不是只看到 `ok:false` 去猜。
 #[derive(Debug, Serialize)]
 pub struct AutoNextReply {
     /// 本次是否真的发出去了
@@ -144,7 +132,6 @@ pub struct AutoStatusReply {
 }
 
 /// 挑出下一个待投递岗位：`status=pending`、未被否决、按分数降序。
-///
 /// 排序键必须是 `score`：用户配好门槛后才开始自动投递，先投分最高的那几个。
 pub fn pick_next_pending(store: &dyn JobStore<Error = crate::core::infra::StoreError>) -> Option<Job> {
     let mut query = JobQuery::for_tab("pending");
@@ -174,12 +161,8 @@ pub fn draft_for(
 }
 
 /// 取一个**已经活着**的 sidecar 会话的句柄；没有就直接报错。
-///
-/// **刻意不调用 `ensure_session_locked`**：自动投递是高频循环（前端每 1 秒一拍），
-/// 由它负责拉起会话意味着「没有 sidecar 就顺手起一个」——那会连带启动 Chrome。
-/// 用户在「自动投递」里点开始，期待的是往已有会话里发消息，而不是眼前突然
-/// 弹出一个浏览器窗口。浏览器只由主动入口拉起：`login_start` / `scrape_start` /
-/// `session_open`。
+/// **刻意不调用 `ensure_session_locked`**：自动投递是高频循环，由它拉会话意味着「没有 sidecar 就顺手起一个」连带启动 Chrome。
+/// 用户点开始期待的是往已有会话发消息，不是突然弹浏览器；浏览器只由主动入口拉起：`login_start` / `scrape_start` / `session_open`。
 fn ensure_handle(
     scrape: &ScrapeState,
     store_state: &StoreState,
@@ -200,9 +183,7 @@ fn ensure_handle(
 }
 
 /// 当前会话报告的登录态；没有会话视为未登录。
-///
-/// 自动投递的前置条件：**登录有效**。用 sidecar 自己探测出的 `login_state`
-/// （`login.state` 事件或 `login_status` 写回）作为唯一真源，不在命令层另判。
+/// 前置条件**登录有效**：以 sidecar 探测出的 `login_state`（`login.state` 事件或 `login_status` 写回）为唯一真源，不在命令层另判。
 fn logged_in_now(scrape: &ScrapeState) -> bool {
     let Ok(guard) = scrape.0.lock() else {
         return false;
@@ -214,9 +195,7 @@ fn logged_in_now(scrape: &ScrapeState) -> bool {
 }
 
 /// 找岗位对应的聊天入口：`ChatOpen{job_id}` → 回执里的 uid。
-///
-/// 走的是「打开岗位详情页 → 点『立即沟通』→ 读跳转后的会话 id」，
-/// 因此对**还没打过招呼**的岗位同样成立（旧版按公司名在已有会话里找，必然失败）。
+/// 走「打开详情页 → 点『立即沟通』→ 读跳转后的会话 id」，对**还没打过招呼**的岗位同样成立（旧版按公司名在已有会话里找，必然失败）。
 /// 岗位没有 `job_id` 才算无法定位——公司名/标题只是文案，不参与定位。
 fn open_chat(handle: &crate::core::sidecar::process::SidecarHandle, job: &Job) -> Result<String, String> {
     let job_id = job.job_id.trim().to_string();
@@ -237,10 +216,7 @@ fn open_chat(handle: &crate::core::sidecar::process::SidecarHandle, job: &Job) -
 }
 
 /// 执行一次自动投递。
-///
-/// **`async` 不是为了并发，是为了不占主线程**：这一轮里有三处要等远端
-/// （生成话术的大模型 HTTP、`ChatOpen` 建会话、`ChatSend` 发消息），
-/// 同步命令会被 Tauri 放在主线程上执行，等的时候窗口拖不动。
+/// **`async` 不是为了并发，是为了不占主线程**：这轮有三处要等远端（大模型 HTTP、`ChatOpen`、`ChatSend`），同步命令被 Tauri 放主线程执行，等的时候窗口拖不动。
 #[tauri::command]
 pub async fn auto_greet_next(
     state: tauri::State<'_, AutoGreetState>,
@@ -250,11 +226,8 @@ pub async fn auto_greet_next(
     args: AutoNextArgs,
 ) -> CmdResult<AutoNextReply> {
     let now = now_ms();
-    // 0) 登录前置：**登录无效就不投**。
-    //
-    // 放在认领之前，是为了不留半截状态：未登录时连 `rt.start()` 都不该发生，
-    // 否则界面会显示「正在投递」却一条也发不出去。也不在这里去拉起浏览器——
-    // 那是 `login_start` / `scrape_start` 的职责，自动投递只消费已有会话。
+    // 0) 登录前置：**登录无效就不投**。放在认领之前，不留半截状态——未登录时连 rt.start() 都不该发生，否则界面显示「正在投递」却一条发不出去。
+    // 也不在这里拉浏览器——那是 login_start / scrape_start 的职责，自动投递只消费已有会话。
     if !logged_in_now(&scrape) {
         let mut rt = state.0.lock().map_err(|_| "自动投递状态锁已中毒".to_string())?;
         rt.pause("登录已失效，自动投递已暂停");
@@ -336,7 +309,7 @@ pub async fn auto_greet_next(
     // 3) 生成话术
     let greeting = {
         let guard = llm.0.lock().ok();
-        let bare: Option<&dyn LlmClient> = guard.as_ref().and_then(|g| g.as_ref()).map(|c| c as &dyn LlmClient);
+        let bare: Option<&dyn LlmClient> = guard.as_ref().and_then(|g| g.as_ref()).map(|c| &**c as &dyn LlmClient);
         // 计费口径的累计装在客户端边界（ADR-005），`draft_for` 本体不动。
         let warn = |m: &str| crate::commands_logs::push("warn", m);
         let meter = bare.map(|c| TokenMeter::new(c, &*store_arc, TokenKind::Greet, &warn));
@@ -354,8 +327,7 @@ pub async fn auto_greet_next(
     }) {
         Ok(text) => text,
         Err(e) => {
-            // 没有「立即沟通」入口的岗位重试也不会变：标成不投递、只提示一次，
-            // 不计失败（否则连撞三个关岗就会把自动投递暂停掉）。
+            // 没有「立即沟通」入口的岗位重试也不会变：标成不投递、只提示一次，不计失败（否则连撞三个关岗就会把自动投递暂停掉）
             if crate::commands_chat::no_chat_entry(&e) {
                 let marked = with_store(&store, |s| {
                     s.set_rejected(&[summary.job_id.clone()], true)

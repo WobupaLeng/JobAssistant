@@ -1,17 +1,11 @@
 //! 行映射与列白名单：`job_queue` 的查询列、`Job` 解析、敏感库行解析、Unix 秒。
-//!
-//! 从 `sqlite.rs` 搬出（行为零变化）。**列顺序只有这里一处定义**：
-//! [`SELECT_COLUMNS`] 与 [`row_to_job`] 的索引必须一一对应，加字段时两边同步改，
-//! 否则症状是运行期的 `InvalidColumnName`。
+//! **列顺序只有这里一处定义**：[`SELECT_COLUMNS`] 与 [`row_to_job`] 索引一一对应，漏改的症状是运行期 `InvalidColumnName`。
 
 use rusqlite::Row;
 
 use crate::core::domain::job::{Job, SensitiveHit, SensitiveKind};
 
-/// `SELECT` 用的列顺序。与 [`row_to_job`] 严格对应。
-///
-/// 抽成常量是为了让「查询列」和「解析列」只有一处定义——
-/// 两处各写一遍的话，加字段时必然有一边漏掉，症状是运行期 `InvalidColumnName`。
+/// `SELECT` 用的列顺序。与 [`row_to_job`] 严格对应；两处各写一遍的话加字段必漏一边，症状是运行期 `InvalidColumnName`。
 pub(crate) const SELECT_COLUMNS: &str = "\
 job_id, platform, title, company, salary, status, created_at, \
 job_url, jd_text, location, experience, degree, hr_name, hr_position, \
@@ -44,8 +38,7 @@ pub(crate) fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         company_intro: row.get(19)?,
         hiring_count: row.get(20)?,
         founded_years: row.get(21)?,
-        // match_score 在库里是 INTEGER，但语义是 0-100，
-        // 用 u8 会更好；老数据若超界则饱和而非报错
+        // match_score 语义 0-100（u8），老数据若超界则饱和而非报错
         match_score: row.get::<_, Option<i64>>(22)?.map(|v| v.clamp(0, 255) as u8),
         rejected: row.get::<_, Option<i64>>(23)?.unwrap_or(0),
         score_source: row.get(24)?,

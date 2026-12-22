@@ -1,12 +1,6 @@
 //! 岗位文本解析：薪资、经验、HR 活跃度。
-//!
-//! 全部从 `backend/app/scorer.py` 平移，**行为必须逐字节等价**——
-//! 打分口径依赖这些解析结果，差一个字符就会让分数漂移。
-//! 对应关系：
-//! - [`decode_boss_salary`] ← `scorer.py:129`
-//! - [`parse_salary`]       ← `scorer.py:214` `RuleScorer.parse_salary`
-//! - [`hr_active_days`]     ← `scorer.py:160`
-//! - [`EXP_REQUIRED_RE`]    ← `scorer.py:148`
+//! 全部从 `backend/app/scorer.py` 平移，**行为必须逐字节等价**——打分口径依赖这些解析结果，差一个字符就会让分数漂移。
+//! 对应：[`decode_boss_salary`]←`scorer.py:129`；[`parse_salary`]←`scorer.py:214`；[`hr_active_days`]←`scorer.py:160`；[`EXP_REQUIRED_RE`]←`scorer.py:148`。
 
 use regex::Regex;
 use std::sync::OnceLock;
@@ -15,10 +9,7 @@ use std::sync::OnceLock;
 const PUA_BASE: u32 = 0xE031;
 
 /// 把 Boss 卡片里的私用区字符还原成阿拉伯数字。
-///
-/// 列表页的 `span.job-salary` 形如 `\u{E032}\u{E037}-\u{E032}\u{E038}K`，
-/// 真实值是「16-17K」。不在 PUA 区的字符原样保留；
-/// 其它 PUA 字符（字体占位符）直接丢弃。
+/// 列表页 `span.job-salary` 形如 `\u{E032}\u{E037}-\u{E032}\u{E038}K`，真实值是「16-17K」；不在 PUA 区的字符原样保留，其它 PUA 字符（字体占位符）直接丢弃。
 pub fn decode_boss_salary(text: Option<&str>) -> String {
     let Some(text) = text else {
         return String::new();
@@ -52,9 +43,7 @@ fn salary_wan_re() -> &'static Regex {
 }
 
 /// 解析薪资文本为 `(下限K, 上限K)`。
-///
-/// 先解 Boss 反爬字符，否则列表卡片的「16-17K」永远匹配不到。
-/// 「万」单位按 ×10 折算成 K（12.5万 → 125K）。
+/// 先解 Boss 反爬字符，否则列表卡片的「16-17K」永远匹配不到；「万」单位按 ×10 折算成 K（12.5万 → 125K）。
 pub fn parse_salary(text: Option<&str>) -> Option<(u32, u32)> {
     let raw = text?;
     let decoded = decode_boss_salary(Some(raw));
@@ -72,7 +61,6 @@ pub fn parse_salary(text: Option<&str>) -> Option<(u32, u32)> {
 }
 
 /// 岗位薪资与用户勾选区间是否有交集；无交集返回 `true`。
-///
 /// 解析不出来时返回 `false`（宁可放行，不误杀）。
 pub fn salary_out_of_range(text: Option<&str>, ranges: &[(u32, u32)]) -> bool {
     if ranges.is_empty() {
@@ -95,9 +83,7 @@ pub fn exp_required_re() -> &'static Regex {
 }
 
 /// HR 活跃度文案 → 活跃于多少天内。`None` = 无法判断。
-///
-/// 查找顺序与 Python 的 `HR_ACTIVE_DAYS` 表严格一致（先命中先返回），
-/// **不能改成 map 遍历**——列表里「今日」排在「今日活跃」前后的关系会影响结果。
+/// 查找顺序与 Python 的 `HR_ACTIVE_DAYS` 表严格一致（先命中先返回），**不能改成 map 遍历**——「今日」与「今日活跃」的前后关系会影响结果。
 const HR_ACTIVE_DAYS: &[(&str, u32)] = &[
     ("在线", 0),
     ("刚刚", 0),

@@ -1,23 +1,10 @@
-//! `scrape_defaults`（app_config 持久化）→ 抓取筛选快照 + 排除规则。
-//!
-//! **为什么在 core 而不是命令层**：这是「用户配置怎么解释成抓取条件与
-//! 否决规则」的领域映射，命令层只负责把库里的键值对搬进来（AGENTS.md 2.2）。
-//! 纯函数、零 IO：不读库、不起进程，单测可以直接钉住映射形状。
-//!
-//! 键名真源是 [`crate::core::domain::app_config::SCRAPE_DEFAULT_KEYS`]（蛇形，
-//! 如 `company_scale` / `finance_stage`）；而下发给 sidecar 的协议键是
-//! `scale` / `stage`（`scraper/sidecar.py::_run_scrape` 逐字读取的名字）。
-//! 两套名字的换算只发生在这里与 [`super::launch::ScrapeJobSpec::start_command`]，
-//! 别在第三处再写一遍。
-//!
-//! **否决/打分不下放**：这里产出的 [`ExcludeRules`] 只进 Rust 侧的
-//! `IngestConfig`（`core/sidecar/ingest.rs`），绝不序列化进 sidecar 协议——
-//! scraper 不打分、不落库、不持有业务状态。
+//! `scrape_defaults`（app_config 持久化）→ 抓取筛选快照 + 排除规则。纯函数、零 IO。
+//! 键名换算只在此处与 [`super::launch::ScrapeJobSpec::start_command`]：配置键蛇形（`company_scale`）→ 协议键 `scale`，别在第三处再写。
+//! **否决/打分不下放**：产出的 [`ExcludeRules`] 只进 Rust 侧 `IngestConfig`，绝不序列化进 sidecar 协议。
 
 use crate::core::domain::rules::ExcludeRules;
 
-/// 翻页次数夹紧范围：与前端 `lib_ui/options.ts` 的
-/// `MAX_PAGES_MIN` / `MAX_PAGES_MAX` 同源（1..=20）。
+/// 翻页次数夹紧范围：与前端 `lib_ui/options.ts` 同源（1..=20）。
 /// 库里可能被人手工改坏，越界值夹住而不是让整个抓取起不来。
 const MAX_PAGES_MIN: u32 = 1;
 const MAX_PAGES_MAX: u32 = 20;
@@ -76,10 +63,7 @@ fn list_of(v: Option<&serde_json::Value>) -> Vec<String> {
     }
 }
 
-/// `collect_scrape_defaults` 的输出 → 抓取筛选快照。
-///
-/// 未知键忽略、脏值回退「不限」：配置表可能被人手工改坏，
-/// 任何一项坏掉都不该让整次抓取起不来。
+/// `collect_scrape_defaults` 的输出 → 抓取筛选快照。未知键忽略、脏值回退「不限」，单项坏掉不让整次抓取起不来。
 pub fn filters_from_defaults(d: &serde_json::Value) -> ScrapeFilters {
     ScrapeFilters {
         city: text_of(d.get("city")),
@@ -97,17 +81,11 @@ pub fn filters_from_defaults(d: &serde_json::Value) -> ScrapeFilters {
 }
 
 /// `collect_scrape_defaults` 的输出 → 排除规则（只进 Rust 侧 `IngestConfig`）。
-///
-/// - `exclude_keywords`：用户词表**替换**内置否决词（否则用户永远删不掉
-///   默认词）；缺席或空白回退 `ExcludeRules::default()`（见 `from_keywords`）。
-/// - `hr_active`：`"1"/"3"/"7"` → 超过 N 天未活跃（或未知）即排除；
-///   `"any"`/空/脏值 → 不排除。**注意**：勾了这项而 sidecar 取不到活跃度
-///   时会全量否决（`rules.rs` 既有语义，scraper/AGENTS.md 已警示）。
-/// - `work_weekend`：原样透传（三档 `double`/`no_bigweek`/`single` 生效，
-///   SPEC-004；`"any"` → 不限）。
-/// - `min_years`：公司成立年限低于此值即排除。
-/// - `short_term_title`：`"off"`/`"false"` → 不按「岗位名显示短期项目」排除；
-///   缺席/其它值 = 开（等价旧行为）。
+/// - `exclude_keywords`：用户词表**替换**内置否决词；缺席/空白回退 `ExcludeRules::default()`。
+/// - `hr_active`：`"1"/"3"/"7"` → 超 N 天未活跃即排除；**注意**：sidecar 取不到活跃度时会全量否决（`rules.rs` 既有语义）。
+/// - `work_weekend`：三档原样透传（SPEC-004）；`"any"` → 不限。
+/// - `min_years`：成立年限低于此值即排除。
+/// - `short_term_title`：`"off"/"false"` 才关，缺席/其它值 = 开。
 pub fn exclude_rules_from_defaults(d: &serde_json::Value) -> ExcludeRules {
     let mut r = match text_of(d.get("exclude_keywords")) {
         Some(raw) => ExcludeRules::from_keywords(&raw),

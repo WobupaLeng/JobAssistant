@@ -1,19 +1,11 @@
-//! 100 分制打分口径（SPEC-002 第 3 节）。
-//!
-//! 口径来源：`backend/app/scorer.py:200 RuleScorer`（用户 m00628 拍板「按现有实现改 SPEC」）。
-//! 平移原则是**量纲换算**而非重新定义维度，因此旧岗位分数 = 新分数 / 10，
-//! 存量数据可无缝迁移（`score_scale` 幂等标记见 SPEC-002 第 3.3 节）。
-//!
-//! 与 `scorer.py` 的**刻意偏差**（用户 m00070 决定修掉，不是平移遗漏）：
-//! 技能/方向按词边界匹配、技能维度核心与加分分开归一、薪资按上限单调、
-//! 外包否定语境与 `reject` 统一口径。修这些时不要「照 Python 恢复原样」。
+//! 100 分制打分口径（SPEC-002 第 3 节）。口径来源：`backend/app/scorer.py:200 RuleScorer`（用户 m00628 拍板）；平移原则是**量纲换算**而非重新定义维度，旧分数 = 新分数 / 10，存量数据可无缝迁移（`score_scale` 幂等标记见 SPEC-002 §3.3）。
+//! 与 `scorer.py` 的**刻意偏差**（用户 m00070 决定修掉，不是平移遗漏）：技能/方向按词边界匹配、技能核心与加分分开归一、薪资按上限单调、外包否定语境与 reject 统一口径。
+//! 修这些时不要「照 Python 恢复原样」。
 
 use crate::core::scoring::SCORE_MAX;
 
 /// 五个打分维度。
-///
-/// 顺序与权重直接对应 `RuleScorer` 的 `_skill` / `_salary` / `_experience`
-/// / `_direction` / `_company`，任何调整都必须同步改 Python 侧或明确废止它。
+/// 顺序与权重直接对应 `RuleScorer` 的 `_skill` / `_salary` / `_experience` / `_direction` / `_company`，任何调整都必须同步改 Python 侧或明确废止它。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dimension {
     /// 技能匹配（`_skill`）
@@ -40,10 +32,7 @@ impl Dimension {
 }
 
 /// 维度权重表：**这些数字就是该维度的满分**。
-///
-/// 与旧实现的关键差异：旧 `RuleScorer` 内部各维度已是百分制贡献
-/// （如 `_skill` 返回 0-40），但最终又用 `min(10, -(-total // 10))`
-/// 压回十分制（`scorer.py:343`）。这里删除那次压缩，各维度贡献直接相加。
+/// 与旧实现关键差异：旧 `RuleScorer` 各维度已是百分制贡献（如 `_skill` 返回 0-40），最终又用 `min(10, -(-total // 10))` 压回十分制（scorer.py:343）——这里删除那次压缩，各维度直接相加。
 pub const WEIGHTS: &[(Dimension, u8)] = &[
     (Dimension::Skill, 50),
     (Dimension::Salary, 10),
@@ -52,12 +41,8 @@ pub const WEIGHTS: &[(Dimension, u8)] = &[
     (Dimension::Company, 10),
 ];
 
-/// 无 JD 时的**最低**保守分：`_skill`=12 + `_salary`=5 + `_experience`=10
-/// + `_direction`=15（标题命中核心方向）+ `_company`=10 = 52。
-///
-/// 这只是**下界**而非恒定值；薪资与经验能解析出来时分数会更高，但取满也只有
-/// 12 + 10 + 15 + 15 + 10 = 62，仍低于默认门槛 70。所以「无 JD 不入库」由
-/// [`RuleScore::rejected_no_jd`] 显式保证，而不是靠分数碰巧偏低。
+/// 无 JD 时的**最低**保守分：`_skill`=12 + `_salary`=5 + `_experience`=10 + `_direction`=15 + `_company`=10 = 52。
+/// 这只是**下界**；薪资与经验能解析时更高，但取满也只有 62，仍低于默认门槛 70。所以「无 JD 不入库」由 [`RuleScore::rejected_no_jd`] 显式保证，而不是靠分数碰巧偏低。
 pub const NO_JD_SCORE_FLOOR: u8 = 52;
 
 /// 正分维度权重之和，必须等于 [`SCORE_MAX`]。
@@ -66,10 +51,7 @@ pub fn positive_weight_total() -> u32 {
 }
 
 /// 把各维度**已达成的分数**（不是百分比）相加，得到 0-100 总分。
-///
-/// 与骨架阶段的 `total_score(dimensions, deduction)` 不同：这里不再做
-/// `weight * ratio / 100` 归一，因为 Python 侧的 `_skill` 等方法本就返回
-/// 该维度的实际得分。归一化会在平移时引入舍入偏差，破坏"新旧分数严格 10 倍关系"。
+/// 与骨架阶段的 `total_score(dimensions, deduction)` 不同：不做 `weight * ratio / 100` 归一——Python 侧 `_skill` 等本就返回实际得分，归一化会引入舍入偏差，破坏「新旧分数严格 10 倍关系」。
 pub fn sum_dimensions(dimensions: &[(Dimension, u8)]) -> u8 {
     let mut sum = 0u32;
     for (dim, raw) in dimensions {
@@ -80,9 +62,7 @@ pub fn sum_dimensions(dimensions: &[(Dimension, u8)]) -> u8 {
 }
 
 /// 规则打分的**唯一出口**：组装五维得分并夹到 `[0, 100]`。
-///
-/// 旧实现的 `max(1, ...)` 下限被取消——0 分是合法结果，
-/// 强行抬到 1 会让「零匹配」与「差匹配」无法区分。
+/// 旧实现的 `max(1, ...)` 下限被取消——0 分是合法结果，强行抬到 1 会让「零匹配」与「差匹配」无法区分。
 pub fn rule_score(skill: u8, salary: u8, experience: u8, direction: u8, company: u8) -> u8 {
     sum_dimensions(&[
         (Dimension::Skill, skill),
@@ -105,11 +85,8 @@ use crate::core::domain::profile::Profile;
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// 技能维度内部拆分：核心技能 40 分（命中 [`SKILL_CORE_FULL_HITS`] 项即满）、
-/// 加分技能 10 分（命中 [`SKILL_BONUS_FULL_HITS`] 项即满）。
-///
-/// 分开归一是因为旧实现按「命中条数 / 5」统一归一：5 个核心技能与 10 个通用工具
-/// 等价，`Git/Linux/Docker/Html` 这类套话就能把技能分堆满（用户 m00070 决定修掉）。
+/// 技能维度内部拆分：核心技能 40 分（命中 [`SKILL_CORE_FULL_HITS`] 项即满）、加分技能 10 分（命中 [`SKILL_BONUS_FULL_HITS`] 项即满）。
+/// 分开归一：旧实现按「命中条数 / 5」统一归一，5 个核心技能与 10 个通用工具等价，`Git/Linux/Docker/Html` 这类套话就能堆满（用户 m00070 决定修掉）。
 const SKILL_CORE_POINTS: f64 = 40.0;
 const SKILL_CORE_FULL_HITS: f64 = 4.0;
 const SKILL_BONUS_POINTS: f64 = 10.0;
@@ -122,9 +99,7 @@ const SKILL_NO_JD: u8 = 12;
 const TOKEN_ALIASES: &[(&str, &str)] = &[("go", "golang"), ("node", "nodejs")];
 
 /// 关键词是否出现在文本里（`text_lower` 必须已转小写）。
-///
-/// 纯 ASCII 词走**词边界**匹配：`java` 不再命中 `javascript`，`go` 不再命中
-/// `django`/`mongodb`/`google`；含中文的词没有词边界语义，仍按子串匹配。
+/// 纯 ASCII 词走**词边界**匹配：`java` 不再命中 `javascript`，`go` 不再命中 `django`/`mongodb`/`google`；含中文的词没有词边界语义，仍按子串匹配。
 fn token_hit(text_lower: &str, token: &str) -> bool {
     let token = token.to_lowercase();
     if token.is_empty() {
@@ -163,12 +138,8 @@ fn ascii_word_hit(text_lower: &str, needle_lower: &str) -> bool {
 }
 
 /// 技能维度（`_skill`，满分 50）。
-///
-/// 核心技能 40 分（4 项即满，每项 10）、加分技能 10 分（5 项即满，每项 2），
-/// 四舍五入后相加：**零核心技能时最多 10 分**，通用工具堆不出高分。
-///
-/// 无 JD 返回 12：这是**刻意降权**，不是缺陷——没拿到详情页时既不该给满分，
-/// 也不该判死，12 分保证它无法越过 70 分门槛，但不会把整个维度清零。
+/// 核心技能 40 分（4 项即满每项 10）、加分技能 10 分（5 项即满每项 2），四舍五入后相加：**零核心技能时最多 10 分**，通用工具堆不出高分。
+/// 无 JD 返回 12：**刻意降权**——没拿到详情页时既不该给满分也不该判死，12 分保证它无法越过 70 分门槛，但不会把整个维度清零。
 pub fn score_skill(jd: Option<&str>, profile: &Profile) -> u8 {
     let Some(jd) = jd else {
         return SKILL_NO_JD;
@@ -197,15 +168,8 @@ pub fn score_skill(jd: Option<&str>, profile: &Profile) -> u8 {
 }
 
 /// 薪资维度（`_salary`，满分 10；用户 m01018 决定从 20 降到 10，差额给技能）。
-///
-/// 只看**岗位薪资上限**（能谈到多少），期望区间为 `[salary_low, salary_high]`：
-/// - 上限 ≥ 期望上限 → 10（开得比期望高不扣分）；
-/// - 上限落在期望区间 → `5 + 5 × (上限 − salary_low) / span`，下沿给 5；
-/// - 上限够不到期望下限 → `5 × 上限 / salary_low`，越远越低。
-///
-/// 不再按「区间宽度」给分：宽度与实得无关，且会制造非单调——旧实现
-/// 14-16K 得 1 分、30-60K 得 5 分、50-80K 得 10 分，开得更高反而更低。
-/// 解析失败仍返回 5（保守值）。
+/// 只看**岗位薪资上限**：上限 ≥ 期望上限 → 10（开得更高不扣分）；落在期望区间 → `5 + 5 × (上限 − salary_low) / span`；够不到下限 → `5 × 上限 / salary_low` 越远越低。
+/// 不再按「区间宽度」给分：宽度与实得无关，且会制造非单调——旧实现 14-16K 得 1 分、50-80K 得 10 分，开得更高反而更低。解析失败仍返回 5（保守值）。
 pub fn score_salary(salary: Option<&str>, profile: &Profile) -> u8 {
     let Some((_, high_raw)) = parse_salary(salary) else {
         return 5;
@@ -266,7 +230,6 @@ pub fn score_experience(exp: Option<&str>, jd: Option<&str>, profile: &Profile) 
 }
 
 /// 岗位方向（`_direction`，满分 15）。
-///
 /// 与技能维度共用 [`token_hit`] 的词边界：`JavaScript 前端` 不会被 `java` 判成核心方向。
 pub fn score_direction(title: Option<&str>) -> u8 {
     let t = title.unwrap_or("").to_lowercase();
@@ -282,10 +245,7 @@ pub fn score_direction(title: Option<&str>) -> u8 {
 }
 
 /// 公司质量（`_company`，满分 10）。
-///
-/// 外包/驻场不再在这里扣分：外包判定已完全交给「排除关键字」（含否定语境剔除），
-/// 由 [`crate::core::domain::rules::reject_labeled`] 在打分前拦下。JD 含
-/// 离职期/过渡岗/短期项目给 4 分。
+/// 外包/驻场不再在这里扣分：外包判定已完全交给「排除关键字」（含否定语境剔除），由 [`crate::core::domain::rules::reject_labeled`] 在打分前拦下；JD 含离职期/过渡岗/短期项目给 4 分。
 pub fn score_company(_company: Option<&str>, _title: Option<&str>, jd: Option<&str>) -> u8 {
     if let Some(jd) = jd {
         const TRANSIENT: [&str; 3] = ["离职期", "过渡岗", "短期项目"];
@@ -304,9 +264,7 @@ pub struct RuleScore {
     /// 各维度明细，形如「技能 40/50 | 薪资 5/10 | …」
     pub reason: String,
     /// 是否因「拿不到 JD」而被判不入库（用户 m00716 决策）。
-    ///
-    /// 这是**显式否决**，不依赖分数是否碰巧低于门槛：
-    /// 实测无 JD 岗位在薪资与经验都匹配时可拿到 72 分，会越过默认 70 分门槛。
+    /// 这是**显式否决**，不依赖分数碰巧低于门槛：实测无 JD 岗位在薪资与经验都匹配时可拿 72 分，会越过默认 70 分门槛。
     pub rejected_no_jd: bool,
 }
 
@@ -372,8 +330,7 @@ mod tests {
 
     #[test]
     fn weight_table_is_locked() {
-        // 权重唯一来源。用户 m01018 把薪资权重从 20 降到 10（差额给技能），
-        // 因此不再与 scorer.py 的旧比例逐项对齐；改这里必须同步 SPEC-002 §3.1。
+        // 权重唯一来源。用户 m01018 把薪资权重从 20 降到 10（差额给技能），不再与 scorer.py 旧比例逐项对齐；改这里必须同步 SPEC-002 §3.1。
         assert_eq!(Dimension::Skill.max_score(), 50);
         assert_eq!(Dimension::Salary.max_score(), 10);
         assert_eq!(Dimension::Experience.max_score(), 15);
@@ -654,8 +611,7 @@ mod tests {
 
     #[test]
     fn full_scoring_of_ideal_job_is_high() {
-        // JD 必须按当前画像动态构造：写死技能名会让本测试变成「画像内容快照」，
-        // 用户调整 DEFAULT_PROFILE 时误报失败，而真正要固定的是打分链路本身。
+        // JD 必须按当前画像动态构造：写死技能名会让本测试变成「画像内容快照」，用户调整 DEFAULT_PROFILE 时误报失败；真正要固定的是打分链路本身。
         let jd = format!(
             "{} 负责后端服务开发",
             DEFAULT_PROFILE.core_skills.join(" ")
@@ -718,8 +674,7 @@ mod tests {
 
     #[test]
     fn no_jd_max_score_stays_below_threshold() {
-        // 无 JD 取满也只有 12 + 10 + 15 + 15 + 10 = 62（薪资权重降到 10 之后），
-        // 但仍保留 rejected_no_jd 显式否决：口径再调时不能靠分数碰巧偏低。
+        // 无 JD 取满也只有 12 + 10 + 15 + 15 + 10 = 62（薪资权重降到 10 之后），但仍保留 rejected_no_jd 显式否决：口径再调时不能靠分数碰巧偏低。
         let r = rule_score_all(
             Some("某某科技有限公司"),
             Some("Java 后端 全栈 服务端"),

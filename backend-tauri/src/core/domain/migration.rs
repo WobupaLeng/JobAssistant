@@ -1,12 +1,6 @@
 //! 打分口径迁移：十分制 → 百分制（SPEC-002 第 3.3 节）。
-//!
-//! **幂等性是这个模块存在的全部理由**：
-//! 无标记的 `UPDATE job_queue SET match_score = match_score * 10` 一旦重跑，
-//! 70 分就会变成 700 分。因此每条记录带 `score_scale` 标记，
-//! 迁移只处理标记为旧制（`"10"` 或空）的行，处理完立即置为 `"100"`。
-//!
-//! 迁移必须**先加列、再打标记、再换算**，且整体在一个事务里完成，
-//! 中途崩溃不会留下"换了一半"的状态。
+//! **幂等性是这个模块存在的全部理由**：无标记的 `UPDATE ... SET match_score = match_score * 10` 一旦重跑，70 分就变 700 分。因此每条记录带 `score_scale` 标记，迁移只处理旧制（`"10"` 或空）的行，处理完立即置 `"100"`。
+//! 迁移必须**先加列、再打标记、再换算**，且整体在一个事务里完成，中途崩溃不会留下「换了一半」的状态。
 
 /// 当前打分制标记。写入库里的值。
 pub const SCALE_CURRENT: &str = "100";
@@ -15,17 +9,13 @@ pub const SCALE_CURRENT: &str = "100";
 pub const SCALE_LEGACY: &str = "10";
 
 /// 迁移涉及的配置键（`app_config` 表）。
-///
-/// 实测 `app_config` 里**没有** `min_score` 键（门槛是内存默认值，未持久化），
-/// 但用户可能手工写入过，因此仍按"存在才处理"处理。
-/// `llm_prefilter` 是真实存在的键（实测值 `5`），必须换算是本次迁移的重点。
+/// 实测 `app_config` 里**没有** `min_score` 键（门槛是内存默认值未持久化），但用户可能手工写入过，仍按「存在才处理」；`llm_prefilter` 是真实存在的键（实测值 `5`），必须换算是本次迁移的重点。
 pub const SCALE_CONFIG_KEYS: &[(&str, u32)] = &[
     ("min_score", 10),
     ("llm_prefilter", 10),
 ];
 
 /// 生成幂等迁移 SQL 序列。调用方在**一个事务**内按序执行。
-///
 /// 返回的语句全部可重复执行：第二次执行时 `WHERE` 条件不再命中任何行。
 pub fn migration_statements() -> Vec<&'static str> {
     vec![
@@ -43,7 +33,6 @@ pub fn migration_statements() -> Vec<&'static str> {
 }
 
 /// 从旧值换算成百分制。已在新制里的值原样返回。
-///
 /// 单独的纯函数便于单测：不依赖数据库。
 pub fn convert_legacy_score(score: u8, scale: Option<&str>) -> u8 {
     match scale {
@@ -54,7 +43,6 @@ pub fn convert_legacy_score(score: u8, scale: Option<&str>) -> u8 {
 }
 
 /// 配置值是否需要换算。返回 `Some(新值)` 表示需要改写。
-///
 /// 用于 `min_score` / `llm_prefilter` 这类门槛配置。
 pub fn convert_legacy_threshold(value: &str) -> Option<String> {
     let trimmed = value.trim();

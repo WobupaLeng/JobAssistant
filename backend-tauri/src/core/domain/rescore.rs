@@ -1,11 +1,6 @@
 //! 全量重算：按当前打分口径重算库内所有岗位（SPEC-002 第 3.3 节末条）。
-//!
-//! 迁移只换算量纲（×10），**不会重新走一遍五维规则**。所以历史上因口径变化、
-//! 规则调整或 JD 后来补齐而本该变分的岗位，只有重算才能纠正。规格要求在迁移
-//! 前后提供这个入口，本模块是它的领域实现。
-//!
-//! 为什么放在 domain：它只是「读一条 → 打分 → 写回」的循环，不含 SQL 也不含
-//! 线程，测试可以用内存计数器跑一遍，不必碰真实数据库。
+//! 迁移只换算量纲（×10），不会重新走一遍五维规则——历史上因口径变化、规则调整或 JD 补齐而本该变分的岗位只有重算才能纠正；本模块是规格要求的迁移前入口的领域实现。
+//! 放在 domain：只是「读一条 → 打分 → 写回」的循环，不含 SQL 也不含线程，测试可用内存计数器跑，不碰真实数据库。
 
 use crate::core::domain::job::{Job, JobStore, ScoreSource};
 use crate::core::domain::profile::Profile;
@@ -19,12 +14,9 @@ pub struct RescoreOptions {
     /// 只处理 `job_id` 大于该值的行（断点续算用）。`None` 表示从头开始。
     pub after_job_id: Option<String>,
     /// 本次最多处理多少条。`None` 表示不设上限。
-    ///
-    /// 存在的理由是每批之间要回前端刷进度：`list_jobs` 与重算抢同一把
-    /// SQLite 写锁，一次锁到底会让界面卡住十几秒。
+    /// 存在的理由是每批之间要回前端刷进度：`list_jobs` 与重算抢同一把 SQLite 写锁，一次锁到底会让界面卡住十几秒。
     pub limit: Option<u32>,
-    /// 是否用大模型打分。**默认关闭**：全库走大模型是按条计费的，
-    /// 不能因为用户点了「重算」就悄悄产生几百次调用。
+    /// 是否用大模型打分。**默认关闭**：全库走大模型是按条计费的，不能因为用户点了「重算」就悄悄产生几百次调用。
     pub use_llm: bool,
     /// 规则初筛线（`use_llm` 为真时才有意义）
     pub llm_prefilter: u8,
@@ -88,10 +80,7 @@ impl RescoreOutcome {
 }
 
 /// 重算一批岗位。
-///
-/// `store` 同时用于读与写：这是**运维动作**，不是用户交互路径，
-/// 没必要为它拆出一个只读端口。调用方（命令层）负责分批调用。
-///
+/// `store` 同时用于读与写：这是**运维动作**，不是用户交互路径，没必要为它拆出一个只读端口；调用方（命令层）负责分批调用。
 /// 单条失败不中断整批：一条脏数据不该让其余 300 条都算不了。
 pub fn rescore_batch<S: JobStore>(
     store: &S,
@@ -102,11 +91,8 @@ pub fn rescore_batch<S: JobStore>(
     let mut out = RescoreOutcome::default();
     let cfg = opts.to_config();
 
-    // 上限夹到 1 条以上：`limit: Some(0)` 会让「还有多少要算」永远推进不了，
-    // 调用方以为在续算，实际原地打转。
-    // `None` = 不分批，一次读完当前游标之后的所有行。
-    // 这里不能用 `SET 大数字` 的写法：`list_scored_ids` 的 `limit` 是 u32，
-    // 而 SQLite 的 LIMIT 能接受任意大得多的值，取 u32 上限即可覆盖任何真实库。
+    // 上限夹到 1 条以上：`limit: Some(0)` 会让游标永远推进不了，调用方以为在续算实际原地打转。
+    // `None` = 不分批，一次读完当前游标之后的所有行；取 u32 上限即可覆盖任何真实库（SQLite LIMIT 能接受比 u32 大得多的值）。
     let page = opts.limit.unwrap_or(u32::MAX).max(1);
 
     let jobs = match store.list_scored_ids(opts.after_job_id.as_deref(), page) {
@@ -142,10 +128,7 @@ pub fn rescore_batch<S: JobStore>(
             out.updated += 1;
             if opts.log_changes {
                 // 决策日志写失败同样不中断：它是审计线索，不是主数据。
-                //
-                // 走 `log_score_change` 而不是 `log_decision`：两端分数必须落进
-                // `old_score` / `new_score` 两列。此前只拼进 `reason` 文本，界面
-                // 得靠正则从人话里抠数字，格式一改整列「分数变化」就没了。
+                // 走 `log_score_change`：两端分数必须落进 old_score/new_score 两列，此前只拼进 reason 文本靠正则抠数，格式一改整列「分数变化」就没了。
                 let _ = store.log_score_change(
                     &job.platform,
                     &format!(
@@ -161,8 +144,7 @@ pub fn rescore_batch<S: JobStore>(
                         verdict.source,
                         verdict.reason
                     ),
-                    // 旧分是 NULL（未打分的行）时传 None：写成 0 会让人以为
-                    // 「原来是 0 分」，界面按 `→ N` 渲染才是真话。
+                    // 旧分是 NULL（未打分的行）时传 None：写成 0 会让人以为「原来是 0 分」，界面按 `→ N` 渲染才是真话。
                     job.match_score,
                     Some(new_score),
                 );

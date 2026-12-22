@@ -1,16 +1,6 @@
 //! 自动投递（自动打招呼）的业务规则。
-//!
-//! **为什么不在这里起定时线程**：浏览器同一时刻只能服务一个任务，节奏本来就
-//! 依赖「上一条真的发完了」。旧版 `web/src/App.tsx` 的循环也放在前端，一次
-//! 只调 `auto-greet/one` 处理一条。把循环搬进 Rust 会引入第二个调度器，还要
-//! 与 sidecar 的 `_worker`/`_chat_busy` 争锁，收益为零。
-//!
-//! 因此本模块只承载**判定**：下一次该等多久、连续失败几次要停、停止原因是
-//! 什么。这些都必须是纯函数，否则「间隔被调小」「失败不暂停」这类回归只能
-//! 靠人工盯屏幕发现。
-//!
-//! 节奏下限照抄旧版常量（`AUTO_GAP_MS = 20000`，随机 ±5 秒）：改小它等于
-//! 把账号往封禁上推，属于反爬红线，任何一次「优化」都不得低于 [`AUTO_GAP_MIN_MS`]。
+//! **不在 Rust 起定时线程**：循环搬进来会与 sidecar 的 `_worker`/`_chat_busy` 争锁，且本模块只承载**判定**（等多久、失败几次停），必须纯函数。
+//! 节奏下限是反爬红线：改小它等于把账号往封禁上推，任何「优化」都不得低于 [`AUTO_GAP_MIN_MS`]。
 
 /// 相邻两条之间的基础间隔（毫秒）。与旧版 `AUTO_GAP_MS` 一致。
 pub const AUTO_GAP_MS: u64 = 20_000;
@@ -25,9 +15,7 @@ pub const AUTO_GAP_MIN_MS: u64 = AUTO_GAP_MS - AUTO_GAP_JITTER_MS;
 pub const AUTO_MAX_FAILURES: u32 = 3;
 
 /// 计算下一条之前的等待时间：`基础 20s + (随机 0~10s − 5s)` → 15~25 秒。
-///
-/// `roll` 是调用方给的 0.0~1.0 随机数（测试里传固定值），**越界也不 panic**：
-/// 夹到 `[0,1]`，宁可间隔退化成 15 秒也不让一条随机数把整轮自动投递打断。
+/// `roll` 越界 / NaN 也不 panic：夹到 `[0,1]`，不让一条随机数把整轮自动投递打断。
 pub fn next_gap_ms(roll: f64) -> u64 {
     let r = if roll.is_nan() {
         0.5
@@ -40,8 +28,7 @@ pub fn next_gap_ms(roll: f64) -> u64 {
     (gap.round().max(AUTO_GAP_MIN_MS as f64)) as u64
 }
 
-/// 自动投递的运行态。放在命令层的一个 `Mutex` 里（它是进程级 UI 状态，
-/// 不是领域数据），但**状态迁移规则在这里**，命令层只调用。
+/// 自动投递的运行态。放在命令层的 `Mutex` 里（进程级 UI 状态），但**状态迁移规则在这里**，命令层只调用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoGreetRuntime {
     /// 用户是否点了「开始自动打招呼」
@@ -79,7 +66,7 @@ impl AutoGreetRuntime {
         self.sent = 0;
         self.failures = 0;
         self.stop_reason.clear();
-        // 首条不等满 20 秒：用户点了「开始」等 20 秒才动，会以为按钮没生效。
+        // 首条不等满 20 秒：等 20 秒才动，用户会以为按钮没生效。
         self.next_at_ms = now_ms;
     }
 
@@ -92,8 +79,7 @@ impl AutoGreetRuntime {
         }
     }
 
-    /// 用户手动继续：**清零连续失败**，否则「失败 3 次自动暂停」之后一点继续
-    /// 就会立刻再次暂停，看起来像按钮失灵。
+    /// 用户手动继续：**清零连续失败**，否则一点继续就会立刻再次暂停，看起来像按钮失灵。
     pub fn resume(&mut self, now_ms: u64) {
         self.running = true;
         self.paused = false;
@@ -118,9 +104,7 @@ impl AutoGreetRuntime {
     }
 
     /// 一条失败。返回 `true` 表示已达连续失败上限、本轮必须停下。
-    ///
-    /// 不在这里改 `running`：停下涉及「要不要杀会话」等进程级动作，
-    /// 由调用方（命令层）按返回值决定。
+    /// 不在这里改 `running`：停下涉及「要不要杀会话」，由调用方（命令层）按返回值决定。
     pub fn record_failure(&mut self) -> bool {
         self.failures = self.failures.saturating_add(1);
         self.failures >= AUTO_MAX_FAILURES

@@ -1,7 +1,5 @@
 //! 岗位聚合根：`JobStore` 端口实现 + `job_queue` 筛选条件拼接。
-//!
-//! 从 `sqlite.rs` 搬出（行为零变化）。`list_jobs` 与 `count_jobs` 共用
-//! [`push_job_filters`]，保证「列表条数」与「总数」不会漂移。
+//! `list_jobs` 与 `count_jobs` 共用 [`push_job_filters`]，保证「列表条数」与「总数」不漂移。
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -90,23 +88,16 @@ impl JobStore for SqliteStore {
         push_job_filters(&mut sql, &mut args, query);
 
         let dir = if query.ascending { "ASC" } else { "DESC" };
-        // 薪资排序要拼三键，每一条都有必须存在的理由：
-        //  1. `SALARY_UNKNOWN_RANK_EXPR ASC` —— 把面议/空值压到末尾。SQLite 的
-        //     NULL 在 ASC 时排**最前**（与 PG/MySQL 相反），不给这一列的话，
-        //     升序时「面议」岗位会霸占榜首（真被测出来过）。
-        //  2. `SALARY_K_EXPR {dir}` —— 真正的数值排序。
-        //  3. `job_id {dir}` —— 兜底成全序。同薪资的岗位在分页边界上顺序不定，
-        //     翻页会重复或漏条（同 `list_scored_ids` 必须按 job_id 排序的道理）。
+        // 薪资排序三键各有必须存在的理由：1 面议/空值压末尾（SQLite 的 NULL 在 ASC 排最前，与 PG/MySQL 相反）；
+        // 2 薪资数值排序；3 `job_id` 兜底成全序（同薪资岗位在分页边界顺序不定，翻页会重复或漏条）。
         if query.sort.is_expression() {
             use crate::core::domain::job::{SALARY_K_EXPR, SALARY_UNKNOWN_RANK_EXPR};
             sql.push_str(&format!(
                 " ORDER BY {SALARY_UNKNOWN_RANK_EXPR} ASC, {SALARY_K_EXPR} {dir}, job_id {dir}"
             ));
         } else {
-            // 裸列排序同样要有 `job_id` 兜底键：按 match_score 排序时同分岗位
-            // 的顺序由 SQLite 自行决定，翻页（LIMIT/OFFSET）会重复或漏条。
-            // 这也让「未打分（NULL）一律沉底」成为必然结果——SQLite 的
-            // NULL 在同向 ORDER BY 里恒排末尾，无需额外 CASE。
+            // 裸列排序同样要有 `job_id` 兜底键：同分岗位翻页会重复或漏条；
+            // 未打分（NULL）由此一律沉底——SQLite 的 NULL 在同向 ORDER BY 恒排末尾。
             sql.push_str(&format!(
                 " ORDER BY {} {dir}, job_id {dir}",
                 query.sort.column()
@@ -203,18 +194,14 @@ impl JobStore for SqliteStore {
     }
 }
 /// 把 [`JobQuery`] 的筛选条件拼到 `WHERE 1=1` 之后，值一律走占位符。
-///
-/// `list_jobs` 与 `count_jobs` 共用，保证「列表条数」与「总数」不会因为
-/// 两处各写一遍条件而打架（旧 Python 侧正是这样写的两份，容易漂移）。
+/// `list_jobs` 与 `count_jobs` 共用，两处各写一遍条件会漂移。
 pub(crate) fn push_job_filters(
     sql: &mut String,
     args: &mut Vec<Box<dyn rusqlite::ToSql>>,
     q: &JobQuery,
 ) {
     if q.rejected_only {
-        // 「不投递」页签：只要否决位。**优先于 include_rejected**——
-        // 两者同时为真时若走 `include_rejected` 分支，条件会变成「不过滤」，
-        // 页签计数把全部岗位都算进来。
+        // 「不投递」页签只要否决位，**优先于 include_rejected**——否则条件会变成「不过滤」，页签计数把全部岗位算进来。
         sql.push_str(" AND COALESCE(rejected, 0) = 1");
     } else if !q.include_rejected {
         sql.push_str(" AND COALESCE(rejected, 0) = 0");

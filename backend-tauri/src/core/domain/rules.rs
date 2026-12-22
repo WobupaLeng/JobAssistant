@@ -1,7 +1,5 @@
 //! 硬性排除规则（`backend/app/scorer.py:228 RuleScorer.reject` 的平移）。
-//!
-//! 判断顺序**必须与 Python 严格一致**：最先命中的规则决定用户的"排除原因"文案，
-//! 调整顺序会改变界面提示，属于静默行为变更。
+//! 判断顺序**必须与 Python 严格一致**：最先命中的规则决定「排除原因」文案，调整顺序会改变界面提示，属于静默行为变更。
 
 use crate::core::domain::parse::{
     exp_required_re, hr_active_days, parse_salary, salary_out_of_range,
@@ -60,9 +58,7 @@ impl Default for ExcludeRules {
 }
 
 /// 休息制度要求档位（SPEC-004：double ⊂ no_bigweek ⊂ single）。
-///
-/// 字面量集与前端 `WEEKEND_OPTIONS` 逐字同源（any/double/no_bigweek/single）；
-/// `work_weekend` 是 JSON 透传、无编译期枚举校验，错一个字母就静默丢筛选。
+/// 字面量集与前端 `WEEKEND_OPTIONS` 逐字同源（any/double/no_bigweek/single）；`work_weekend` 是 JSON 透传无编译期枚举校验，错一个字母就静默丢筛选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeekendTier {
     /// 只投双休
@@ -85,9 +81,7 @@ impl WeekendTier {
 }
 
 /// JD 命中词归入的休息制度族（SPEC-004 §四 归类表，Chief 已逐条确认）。
-///
-/// 声明序即轻→重，多重命中取最重族。歧义命中（995/周六加班/月休 1–2 天/
-/// 排班轮休等）按较重档保守归入单休族，维持既有排除现状。
+/// 声明序即轻→重，多重命中取最重族；歧义命中（995/周六加班/月休 1–2 天/排班轮休等）按较重档保守归入单休族，维持既有排除现状。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RestFamily {
     /// 大小周
@@ -110,11 +104,7 @@ impl ExcludeRules {
     }
 
     /// 用用户排除词构造名称否决规则（逗号/顿号/分号/斜杠/空白分隔）。
-    ///
-    /// 解析后为空则回退 [`Default`]（保留内置否决词）：空串更可能是
-    /// 「还没配置」而不是「明确要求不排除」，前端草稿的默认值本身就是
-    /// 一份非空词表。其余规则项保持默认，由调用方按需填充
-    /// （见 `core::scrape::filters::exclude_rules_from_defaults`）。
+    /// 解析后为空则回退 [`Default`]（保留内置否决词）：空串更可能是「还没配置」而不是「明确要求不排除」。其余规则项保持默认，由调用方填充（见 `core::scrape::filters::exclude_rules_from_defaults`）。
     pub fn from_keywords(raw: &str) -> Self {
         let words: Vec<String> = raw
             .split(|c: char| {
@@ -179,8 +169,7 @@ fn weekend_neg_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         // 否定语境整体吞掉：非单休 / 无大小周 / 不加班 / 拒绝996 等。
-        // 必须先整体匹配再替换，否则「非单休」会被拆成「非」+「单休」，
-        // 残留的「非」不影响结果，但「单休」仍会被 WEEKEND_BAD_RE 抓到。
+        // 必须先整体匹配再替换，否则「非单休」被拆成「非」+「单休」，残留的「单休」仍会被 WEEKEND_BAD_RE 抓到。
         Regex::new(
             r"(?:不是|非|无|没有|拒绝|不做|不接|不支持)\s*(?:单休|大小周|大周|小周|996|997|995|加班|六天工作制|六天制|无休)",
         )
@@ -189,13 +178,8 @@ fn weekend_neg_re() -> &'static Regex {
 }
 
 /// 把 JD/岗位名里的休息制度说法归类（SPEC-004 §四）。
-///
-/// 先剔除否定语境：「非单休」「无大小周」「非无休」都不算命中。
-/// 多重命中取最重族（无休＞单休＞大小周），返回该族的首个命中词。
-/// 无命中 = 未标注，调用方归一化为双休（三档均含）。
-///
-/// **相对 Python 的行为修正**：原实现只 `replace("非双休", ...)`，
-/// 导致「非单休，双休」这类表述被判成非双休（用户 m00692 决定修掉）。
+/// 先剔除否定语境（「非单休」「无大小周」「非无休」都不算命中）；多重命中取最重族（无休＞单休＞大小周），返回该族首个命中词；无命中 = 未标注，调用方归一化为双休（三档均含）。
+/// 相对 Python 的行为修正：原实现只 `replace("非双休", ...)`，导致「非单休，双休」被判成非双休（用户 m00692 决定修掉）。
 pub fn weekend_classify(text: &str) -> Option<(RestFamily, String)> {
     if text.is_empty() {
         return None;
@@ -231,9 +215,7 @@ const SHORT_TERM_NOISE: &[&str] = &[
 ];
 
 /// 岗位是否属于短期/项目制。
-///
-/// 先按句读切段并丢掉待遇语境段：旧实现把「试用期3-6个月」「年终奖2-6个月」
-/// 判成项目制 → 公司质量 0 分 + 总分减半，正常岗位必被淘汰（用户 m00070 决定修掉）。
+/// 先按句读切段并丢掉待遇语境段：旧实现把「试用期3-6个月」「年终奖2-6个月」判成项目制 → 公司质量 0 分 + 总分减半，正常岗位必被淘汰（用户 m00070 决定修掉）。
 pub fn is_short_term(text: &str) -> bool {
     short_term_re().is_match(&strip_treatment_clauses(text))
 }
@@ -252,18 +234,13 @@ fn strip_negated_words(text: &str) -> String {
 }
 
 /// 硬性排除：返回排除原因，`None` 表示通过。
-///
 /// 判断顺序与 `scorer.py:228` 严格一致，**不可重排**。
 pub fn reject(job: &JobInput<'_>, rules: &ExcludeRules) -> Option<String> {
     reject_labeled(job, rules).map(|(_, detail)| detail)
 }
 
 /// 硬性排除（带规则名）：返回 `(规则名, 给用户看的原因)`，`None` 表示通过。
-///
-/// 与 [`reject`] 是同一份判定的两个出口，**顺序与分支完全同步**：`reject` 只是
-/// 丢掉规则名。决策日志需要知道「被哪条规则否掉」，而规则名不是从原因文本里
-/// 反推出来的——反推会在改一次文案时静默失配。
-///
+/// 与 [`reject`] 是同一份判定的两个出口，**顺序与分支完全同步**：决策日志需要知道「被哪条规则否掉」，规则名不是从原因文本反推的——反推会在改一次文案时静默失配。
 /// 规则名是稳定的英文标识（`weekend` / `name_word` / …），原因文本给人看。
 pub fn reject_labeled(job: &JobInput<'_>, rules: &ExcludeRules) -> Option<(&'static str, String)> {
     // 1. 休息制度规则（SPEC-004 三档；未标注归一化为双休，三档均含）
@@ -548,10 +525,7 @@ mod tests {
     }
 
     /// 抓取端真实产出的文案必须能被规则认出。
-    /// `.boss-active-time` 实测取到的是「刚刚活跃」，按 regex 兜底截成「刚刚」
-    /// （`scraper/boss.py` 里那段 re.search 的最后一个分支），等价于「在线 = 0 天」。
-    /// 若这条断言挂了，说明抓取文案变了而 parse 侧没跟上——规则会静默把所有岗位
-    /// 判成「活跃度未知」，这正是 2026-11-21 之前的真实故障。
+    /// `.boss-active-time` 实测取到「刚刚活跃」，按 regex 兜底截成「刚刚」，等价于「在线 = 0 天」；断言挂了说明抓取文案变了而 parse 侧没跟上——规则会静默把所有岗位判成「活跃度未知」，正是 2026-11-21 之前的真实故障。
     #[test]
     fn scraped_variants_of_hr_activity_are_recognized() {
         let mut r = ExcludeRules::default();

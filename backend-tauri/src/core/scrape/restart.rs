@@ -18,13 +18,7 @@ pub enum RestartAction {
     GiveUp,
 }
 
-/// 崩溃重启的判定。纯函数，便于把四种情形都钉死在单测里。
-///
-/// - 用户点过「停止」→ `Skip`：那是我们要的结束，复活它只会让用户以为按钮没生效
-/// - 退出码 0 → `Skip`：关键词跑完是 sidecar 的正常收工
-/// - 没重启过 → `Restart`
-/// - 已重启过 → `GiveUp`：再崩就是稳定失败（缺依赖 / 认证失效），
-///   无限重启只会反复起浏览器、反复弹验证
+/// 崩溃重启的判定。纯函数，四种情形钉死在单测里：点过停止→`Skip`；退出码 0→`Skip`（正常收工）；没重启过→`Restart`；已重启过→`GiveUp`（再崩是稳定失败，无限重启只会反复弹验证）。
 pub fn restart_decision(
     prev: &ScrapeProgress,
     restarts: u64,
@@ -121,9 +115,7 @@ pub fn plan_restart(
 }
 
 /// 重启后把新会话的进度收拾干净：清掉旧原因、写明重启日志、计数 +1。
-///
-/// 计数必须接着上一次，否则界面上刚抓的几十条会「凭空消失」——
-/// 所以 `adopt_progress` 在 `send` 之后调用（`send` 会把计数清零）。
+/// 计数必须接着上一次，所以 `adopt_progress` 在 `send` 之后调用（`send` 会把计数清零）。
 pub fn finish_restart(
     fresh: &SidecarSession,
     old: &ScrapeProgress,
@@ -139,9 +131,7 @@ pub fn finish_restart(
 }
 
 /// 在「已经拿到新会话」之后补一次重启：下发命令失败时把原因写回进度。
-///
-/// 返回新 pid；失败返回 `Err(())`——调用方只关心「有没有重启成功」，
-/// 失败原因已写进进度快照，界面会显示出来。
+/// 返回新 pid；失败返回 `Err(())`，原因已写进进度快照，界面会显示出来。
 pub fn restart_session(
     fresh: &mut SidecarSession,
     spec: &ScrapeJobSpec,
@@ -163,10 +153,8 @@ pub fn restart_session(
     Ok(pid)
 }
 
-/// 会话已从退出处收工、但进度线程还没来得及写 `finished_reason` 时，补一个原因。
-///
-/// 消费线程写完进度会主动再刷一次；这里兜住「轮询恰好插在那两行之间」的窗口，
-/// 否则界面会一直停在 `running=false` + 原因为空的半截状态。
+/// 会话已收工但进度线程还没写 `finished_reason` 时，补一个原因。
+/// 兜住「轮询恰好插在写进度与再刷之间」的窗口，否则界面停在 `running=false` + 原因为空的半截状态。
 pub const FALLBACK_STOP_REASON: &str = "抓取进程已退出";
 
 pub fn finalize_idle_progress(mut p: ScrapeProgress) -> ScrapeProgress {

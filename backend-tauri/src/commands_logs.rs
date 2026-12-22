@@ -1,12 +1,6 @@
-//! 日志命令层：把抓取链路产生的日志搬给界面的日志框（图 4 之外的那一块）。
-//!
-//! **职责边界**（AGENTS.md 2.2）：本模块只做「收参数 → 调 core → 错误转字符串」。
-//! 环形缓冲的容量、增量的判定在 [`crate::core::domain::logbuf`]；这里只管
-//! 把 sidecar 的日志喂进去、把增量吐出来。
-//!
-//! 数据来源是**进程内缓冲**而不是数据库：日志只是「用户想知道刚才发生了什么」，
-//! 落库会让每次抓取都多几千行写放大，且日志里含 JD 片段，长期留存没有必要。
-//! 重启应用后日志从空开始——这与旧版 `web/` 的 `logs(since)` 语义一致。
+//! 日志命令层：把抓取链路产生的日志搬给界面的日志框。
+//! 职责边界（AGENTS.md 2.2）：环形缓冲容量与增量判定在 [`crate::core::domain::logbuf`]；这里只管把 sidecar 的日志喂进去、把增量吐出来。
+//! 数据来源是**进程内缓冲**不是数据库：落库会让每次抓取多几千行写放大且含 JD 片段；重启后日志从空开始，与旧版 `web/` 的 `logs(since)` 语义一致。
 
 use std::sync::Mutex;
 
@@ -15,13 +9,10 @@ use crate::core::domain::logbuf::{LogEntry, LogRing};
 use serde::{Deserialize, Serialize};
 
 /// 全局日志缓冲。
-///
-/// 用 `static` 而不是 Tauri state：抓取消费线程（`core::sidecar::session`）
-/// 里也要写日志，那条路径拿不到 `tauri::State`。
+/// 用 `static` 而不是 Tauri state：抓取消费线程（`core::sidecar::session`）里也要写日志，那条路径拿不到 `tauri::State`。
 static LOGS: Mutex<LogRing> = Mutex::new(LogRing::new());
 
 /// 供 `commands_scrape` / `commands_auto` 等模块在业务路径上追加日志。
-///
 /// 写失败（锁中毒）静默忽略：记日志永远不该让业务失败。
 pub fn push(level: &str, message: impl AsRef<str>) {
     if let Ok(mut ring) = LOGS.lock() {
@@ -30,10 +21,7 @@ pub fn push(level: &str, message: impl AsRef<str>) {
 }
 
 /// 日志一行。
-///
-/// 与旧版 `web/src/api.ts` 的 `LogRow` 对齐：`ts` 是**毫秒**时间戳。
-/// `seq` 是后端分配的单调序号，界面用它做列表 key——同一毫秒的多条日志
-/// 靠它区分，否则 Leptos 的 `For` 会把它们当成同一个节点。
+/// 与旧版 `web/src/api.ts` 的 `LogRow` 对齐：`ts` 是**毫秒**时间戳；`seq` 是后端单调序号，界面用它做列表 key——同一毫秒的多条日志靠它区分，否则 Leptos 的 `For` 会当成同一个节点。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogRow {
     pub ts: u64,
@@ -54,9 +42,7 @@ impl From<LogEntry> for LogRow {
 }
 
 /// `list_logs` 的回执：条目 + **本次游标**。
-///
-/// 前端把 `now` 存下来，下次带 `since: now` 只取新增的——日志框每 1.2 秒拉一次，
-/// 全量重传会让 WebView 每秒解析上百条重复文本。
+/// 前端把 `now` 存下来下次带 `since: now` 只取新增——日志框每 1.2 秒拉一次，全量重传会让 WebView 每秒解析上百条重复文本。
 #[derive(Debug, Serialize)]
 pub struct LogsReply {
     pub items: Vec<LogRow>,
@@ -64,10 +50,7 @@ pub struct LogsReply {
 }
 
 /// 取 `timestamp >= since`（毫秒）的日志；`since` 为空表示从头取（最多 `LOG_CAPACITY` 条）。
-///
-/// 边界语义是**闭区间**（`>=`）：游标就是最后一条的时间戳，开区间会让同一毫秒的
-/// 后几条永久取不到（不可恢复）；闭区间只是把边界那一毫秒重送一次（可恢复，前端
-/// 按多重集去重）。取舍详见 [`LogRing::since`]。
+/// 边界语义是**闭区间**（`>=`）：开区间会让同一毫秒的后几条永久取不到（不可恢复）；闭区间只是把边界那一毫秒重送一次（前端按多重集去重）。取舍详见 [`LogRing::since`]。
 #[tauri::command]
 pub fn list_logs(since: Option<i64>) -> CmdResult<LogsReply> {
     // 负数（前端误传 / 旧版遗留）一律当作「从头取」，不让 u64 转换溢出成巨大游标

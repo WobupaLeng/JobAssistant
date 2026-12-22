@@ -1,7 +1,4 @@
-//! 领域层：纯业务规则，不依赖任何具体技术（DB / HTTP / Tauri）。
-//!
-//! 分层铁律见 SPEC-002 第 4 节：`domain` 不得依赖 `rusqlite` / `reqwest`。
-//! 这样规则可以用 `cargo test` 毫秒级验证。
+//! 领域层：纯业务规则，不依赖任何具体技术（DB / HTTP / Tauri），不得依赖 `rusqlite` / `reqwest`——规则可用 `cargo test` 毫秒级验证。
 
 pub mod app_config;
 pub mod auto_greet;

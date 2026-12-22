@@ -1,8 +1,5 @@
 //! 句柄：启动、发命令、等到 ready、优雅关停。
-//!
-//! 从 `process.rs` 搬出（行为零变化）：`SidecarError` / `SidecarEvent` /
-//! `SidecarHandle` 及其实例方法。事件类型与错误类型跟着句柄走——它们是这个
-//! 句柄对上层暴露的接口面，读代码时不该跳文件。
+//! `SidecarError` / `SidecarEvent` / `SidecarHandle` 及其实例方法：事件与错误类型是这个句柄对上层暴露的接口面，读代码不跳文件。
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -26,8 +23,7 @@ pub enum SidecarEvent {
     Ready { pid: u32 },
     /// 协议事件（`job.scraped` / `log` / `login.state`）
     Event(Event),
-    /// 收到一行无法解析的内容。**不静默丢弃**：Python traceback 会混进
-    /// stdout，丢掉它就没法排查抓取失败。
+    /// 收到一行无法解析的内容。**不静默丢弃**：Python traceback 会混进 stdout，丢掉就没法排查抓取失败。
     Malformed { line: String },
     /// 子进程已退出
     Exited { code: Option<i32> },
@@ -85,21 +81,14 @@ pub struct SidecarHandle {
     stderr_tail: Arc<Mutex<String>>,
     next_id: Arc<AtomicU64>,
     pid: u32,
-    /// 在途请求：命令 id → 回执投递口。
-    ///
-    /// 抓取命令不需要它（进度走 event 流），但聊天是**请求/应答**：
-    /// 发出去必须能等到同一个 id 的回执。读线程收到一帧无 `event` 的
-    /// 回执时先查这张表，命中就投递并从事件流里摘掉——否则会像历史上
-    /// 那样被当成 `Ignore` 静默丢弃。
+    /// 在途请求：命令 id → 回执投递口。聊天是**请求/应答**，读线程收到无 `event` 的回执帧先查这张表并投递——否则会被当成 `Ignore` 静默丢弃。
     pending: Arc<Mutex<HashMap<String, Sender<SidecarReply>>>>,
     /// KILL_ON_JOB_CLOSE 作业：句柄关闭即回收 sidecar 整棵进程树（node driver / Chrome），
     /// 杜绝强杀 python 后孤儿 Chrome 持有 profile 单例窗。`None` 表示作业不可用（降级）。
     job: Arc<Mutex<Option<KillOnCloseJob>>>,
 }
 
-/// 手写 `Clone` 而不是 `derive`：`AtomicU64` 自带 `Clone` 但那是**复制值**，
-/// 两个句柄会各自从同一个值开始发号，聊天回执就可能被投递给错误的等待者，
-/// 而且不报错。这里必须让克隆共享进位计数，所以 `next_id` 用独立 `Arc` 包住。
+/// 手写 `Clone` 而不是 `derive`：`AtomicU64` 的 Clone 是**复制值**，两个句柄各自发号会让聊天回执投递给错误的等待者且不报错；`next_id` 必须用 `Arc` 共享进位计数。
 impl Clone for SidecarHandle {
     fn clone(&self) -> Self {
         Self {
@@ -252,13 +241,8 @@ impl SidecarHandle {
         Ok(id)
     }
 
-    /// 发送一条命令并**等待它的回执**。
-    ///
-    /// 聊天类命令必须用这个方法：它们没有对应的 event 流，只有一条带同一个
-    /// `id` 的回执。抓取类命令仍用 [`send`](Self::send)——抓取是长任务，
-    /// 进度靠事件流推送，不能阻塞在一条回执上。
-    ///
-    /// `timeout` 到期会返回错误并从在途表里摘除，避免表无限增长。
+    /// 发送一条命令并**等待它的回执**。聊天类命令必须用它（没有 event 流）；抓取类长任务仍用 [`send`](Self::send)。
+    /// `timeout` 到期返回错误并从在途表摘除，避免表无限增长。
     pub fn request(
         &self,
         cmd: &ProtocolCommand,
@@ -334,12 +318,7 @@ impl SidecarHandle {
         self.stderr_tail.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// 把「写入失败」翻译成一句能排查的话。
-    ///
-    /// 起因是一次真实故障：用户点「Boss 消息」，界面只得到
-    /// `写入 sidecar 失败：sidecar 的 stdin 已关闭`，而 sidecar 其实早已崩掉，
-    /// traceback 就存着没人读。写完才死的进程，错误必须指出**为什么**死，
-    /// 否则下一个人还得从头猜。
+    /// 把「写入失败」翻译成一句能排查的话：sidecar 早已崩掉时 traceback 存着没人读，错误必须指出**为什么**死，否则还得从头猜。
     fn explain_write_failure(&self, err: SidecarError) -> String {
         if self.is_alive() {
             return format!("写入 sidecar 失败：{err}");
@@ -375,8 +354,7 @@ impl SidecarHandle {
             let _ = c.kill();
             let _ = c.wait();
         }
-        // 回收整棵进程树：关作业句柄触发 KILL_ON_JOB_CLOSE，强杀 python 后存活的
-        // node driver / Chrome 一并被终止，不留孤儿持有 profile 单例窗。
+        // 回收整棵进程树：关作业句柄触发 KILL_ON_JOB_CLOSE，强杀 python 后存活的 node driver / Chrome 一并被终止，不留孤儿持有 profile 单例窗。
         if let Ok(mut g) = self.job.lock() {
             *g = None;
         }
@@ -401,8 +379,7 @@ fn wait_ready(
         }
         match events.recv_timeout(left) {
             Ok(SidecarEvent::Ready { .. }) => return Ok(()),
-            // ready 之前的事件不能当成正常事件冒泡出去，否则调用方会看到
-            // 「还没 spawn 完就抓到岗位」的时序幻觉；只做丢弃处理。
+            // ready 之前的事件不能当正常事件冒泡出去（「还没 spawn 完就抓到岗位」的时序幻觉）；只做丢弃处理。
             Ok(_) => continue,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -418,13 +395,10 @@ fn wait_ready(
 
 impl Drop for SidecarHandle {
     fn drop(&mut self) {
-        // 句柄是 Arc 克隆共享的：`handle_clone()` 的临时克隆（login_status /
-        // 聊天等锁外请求）用完出 scope 时会话仍在用。只有**最后一个**引用
-        // 被丢弃才允许关停；否则每次请求结束都会关 stdin 杀掉 sidecar，
-        // KILL_ON_JOB_CLOSE 还会连带回收整棵 Chrome 树——前端挂载时的
-        // login_status 兜底查询就能把刚拉起的 sidecar 杀死（实测 exit 0）。
-        // 会话被替换的路径（scrape_close / maybe_restart 等）都已显式
-        // shutdown，这里只兜「应用退出 / 最后一个句柄消失」的底。
+        // 句柄是 Arc 克隆共享的：临时克隆（login_status / 聊天等锁外请求）出 scope 时会话仍在用。
+        // 只有**最后一个**引用被丢弃才允许关停；否则每次请求结束都会关 stdin 杀掉 sidecar，
+        // 还连带回收整棵 Chrome 树——前端挂载时的 login_status 兜底查询就能把刚拉起的 sidecar 杀死。
+        // 会话被替换的路径（scrape_close / maybe_restart 等）都已显式 shutdown，这里只兜「应用退出 / 最后一个句柄消失」的底。
         if Arc::strong_count(&self.child) > 1 {
             return;
         }

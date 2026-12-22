@@ -1,20 +1,6 @@
-//! SQLite 实现（基础设施层）。
-//!
-//! 这是 `JobStore` 端口的唯一实现。domain 不知道它的存在，app 通过 trait 使用它。
-//! 文件路径由调用方传入，本层不猜测数据目录——那是 app 的职责。
-//!
-//! **按聚合根拆分**（2026-11-21，纯搬移 + 可见性调整，行为零变化）：
-//!
-//! | 模块 | 内容 |
-//! |---|---|
-//! | `row` | 列白名单 `SELECT_COLUMNS` + 行映射 `row_to_job` / `row_to_sensitive_hit` + `now_secs` |
-//! | `jobs` | `JobStore` 端口实现（主链路）+ `job_queue` 筛选条件 |
-//! | `sensitive` | `SensitiveStore` 端口实现（卡片阶段查重） |
-//! | `admin` | `JobAdminStore` / `SensitiveAdminStore` / `DecisionStore` / `ConfigStore` |
-//! | `tests` | 单元测试 |
-//!
-//! 对外路径 `infra::sqlite::SqliteStore` 与全部公开方法签名保持不变：
-//! `conn` 字段是 `pub(super)`，各聚合根模块在同一父子树内直接借用它。
+//! SQLite 实现（基础设施层）：`JobStore` 等端口的唯一实现，文件路径由调用方传入。
+//! 按聚合根拆分子模块：`row`（列白名单 + 行映射）/ `jobs` / `sensitive` / `admin` / `chat_store` / `tests`。
+//! 对外路径 `infra::sqlite::SqliteStore` 与全部公开方法签名不变；`conn` 是 `pub(super)`，各聚合根模块直接借用。
 
 pub(crate) mod admin;
 mod chat_store;
@@ -74,10 +60,7 @@ impl From<rusqlite::Error> for StoreError {
 pub(super) type Result<T> = std::result::Result<T, StoreError>;
 
 /// 给 `table` 补齐 `decls` 里声明的列（SQLite 无 `ADD COLUMN IF NOT EXISTS`）。
-///
-/// 必须先 `PRAGMA table_info` 查再补：直接 `ALTER TABLE ADD COLUMN` 在列已存在时
-/// 报 `duplicate column name`，而旧库里这些列多半已存在。
-/// `table` / `name` / `decl` 全部是编译期常量，不来自用户输入，拼接安全。
+/// 必须先 `PRAGMA table_info` 查再补，否则列已存在时报 `duplicate column name`；参数均为编译期常量，拼接安全。
 fn add_missing_columns(
     conn: &Connection,
     table: &str,
@@ -98,10 +81,7 @@ fn add_missing_columns(
     Ok(())
 }
 
-/// SQLite 岗位存储。
-///
-/// 内部用 `Mutex` 而非连接池：桌面应用只有一条主线程写路径，
-/// 连接池带来的复杂度（连接生命周期、WAL 争用）在这里不划算。
+/// SQLite 岗位存储。内部用 `Mutex` 而非连接池：桌面应用只有一条主线程写路径，连接池复杂度不划算。
 pub struct SqliteStore {
     /// 各聚合根模块（`jobs` / `sensitive` / `admin`）直接借用这条连接。
     pub(super) conn: Mutex<Connection>,
@@ -109,9 +89,7 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     /// 打开（或创建）数据库并建表，随后补齐旧库缺失的列。
-    ///
-    /// 建表用 `IF NOT EXISTS`，因此对已存在的旧库是安全的：
-    /// 不会删表，也不会覆盖数据。补列由 [`Self::upgrade_columns`] 负责。
+    /// 建表用 `IF NOT EXISTS`，对已存在的旧库安全（不删表不覆盖）；补列由 [`Self::upgrade_columns`] 负责。
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let display = path.display().to_string();
@@ -119,15 +97,8 @@ impl SqliteStore {
             path: display,
             source,
         })?;
-        // 显式固定为 DELETE 日志模式，**不要**用 WAL。
-        //
-        // 起因是一次真实事故：旧库被别的连接以 WAL 模式打开过，主库文件与
-        // `-wal` 是两个不一致的残缺部分。用户把 `.db` 拷来拷去（备份、换机、
-        // 我们自己的迁移验证），只拷主库就会读到「表还在、行数为 0」的空壳，
-        // 甚至报 `database disk image is malformed`。
-        //
-        // DELETE 模式下每次提交都写回主库，单个 `.db` 文件即是完整数据，
-        // 这才配得上这个应用「一个文件就是全部数据」的定位。
+        // 显式固定为 DELETE 日志模式，**不要**用 WAL：旧库被别的连接以 WAL 打开过时，
+        // 只拷主库会读到「表还在、行数为 0」的空壳甚至 malformed；DELETE 模式单个 .db 即完整数据。
         conn.pragma_update(None, "journal_mode", "DELETE")?;
         // 存在多连接时（比如用户同时开着备份工具）不立即失败，等一会儿
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -152,11 +123,7 @@ impl SqliteStore {
         Ok(store)
     }
 
-    /// 补齐旧库缺失的列（SQLite 无 `ADD COLUMN IF NOT EXISTS`）。
-    ///
-    /// 必须用 `PRAGMA table_info` 先查再补：直接 `ALTER TABLE ADD COLUMN`
-    /// 在列已存在时会报 `duplicate column name`，而旧库里这些列多半已存在。
-    ///
+    /// 补齐旧库缺失的列（先 `PRAGMA table_info` 查再补，否则列已存在时报 `duplicate column name`）。
     /// 补列完成后才建索引——索引引用的列刚由本步骤保证存在。
     fn upgrade_columns(&self) -> Result<()> {
         let conn = self.conn.lock().expect("存储锁中毒");
@@ -181,24 +148,15 @@ impl SqliteStore {
 
         conn.execute_batch(SCHEMA_INDEXES)?;
         conn.execute_batch(CHAT_SCHEMA_INDEXES)?;
-        // 索引可能与表失去同步（历史上真的发生过：`wrong # of entries in
-        // index idx_job_queue_score` 让所有查询直接失败）。`REINDEX` 会按主库
-        // 现有数据重建全部索引，代价是启动时扫一遍表——表很小，可接受。
+        // 索引可能与表失去同步（`wrong # of entries in index` 让所有查询直接失败）。
+        // `REINDEX` 按主库现有数据重建全部索引，代价是启动扫一遍表——表很小，可接受。
         conn.execute_batch("REINDEX")?;
         Ok(())
     }
 
-    /// 执行十分制→百分制迁移。幂等：重复调用无副作用。
-    ///
-    /// 返回 `true` 表示本次确实做了换算。
-    ///
-    /// **注意**：第 1 条语句是 `ALTER TABLE ADD COLUMN score_scale`，
-    /// 而建表语句现在也包含该列，因此这里必须先查 `PRAGMA table_info`，
-    /// 只在列确实缺失时执行加列，否则报 `duplicate column name`。
-    ///
-    /// **必须在单个事务内完成**（2026-11-21 修）：此前逐条 `conn.execute()` 自动提交，
-    /// 若崩在「分数已乘 10、标记仍是 '10'」之间，重跑会变成 ×100，且不可逆。
-    /// 现在整段包在一个写事务里，失败即整体回滚。
+    /// 执行十分制→百分制迁移。幂等：重复调用无副作用；返回 `true` 表示本次确实做了换算。
+    /// 第 1 条是加列语句，必须先查 `PRAGMA table_info` 只在列缺失时执行。
+    /// **必须在单个事务内完成**：崩在「分数已乘 10、标记仍是 '10'」之间重跑会 ×100 且不可逆，失败即整体回滚。
     pub fn migrate(&self) -> Result<bool> {
         let conn = self.conn.lock().expect("存储锁中毒");
         let has_scale = {
@@ -225,9 +183,7 @@ impl SqliteStore {
                 changed = true;
             }
         }
-        // 配置门槛同样要换算（`min_score` / `llm_prefilter`）。
-        // 此前 `convert_legacy_threshold` 没有任何调用点，`llm_prefilter = 5`
-        // 会永远停在十分制，导致 LLM 初筛线实际按 5 分执行。
+        // 配置门槛同样要换算（`min_score` / `llm_prefilter`）——漏了会让 llm_prefilter 永远停在十分制。
         if migrate_config_thresholds(&tx)? {
             changed = true;
         }
@@ -246,9 +202,7 @@ impl SqliteStore {
     }
 
     /// 读出整张 `app_config` 表。
-    ///
-    /// 沿用 Python 时代的「键值对平表」结构，这里只做原样搬运——键名语义
-    /// 属于调用方（外壳层 / 侧车），core 不解释具体内容。
+    /// 沿用「键值对平表」结构原样搬运——键名语义属于调用方，core 不解释具体内容。
     pub fn config_pairs(&self) -> Result<Vec<(String, String)>> {
         let conn = self.conn.lock().expect("存储锁中毒");
         let mut stmt = conn.prepare("SELECT key, value FROM app_config")?;
@@ -264,10 +218,7 @@ impl SqliteStore {
 }
 
 /// 把 `app_config` 里以十分制存的门槛换算成百分制。
-///
-/// 只处理 `SCALE_CONFIG_KEYS` 列出的键，且只在该键存在时改写；
-/// `convert_legacy_threshold` 返回 `None`（已大于 10 / 非数字 / 空）时不动。
-/// 返回 `true` 表示至少改写了一个键。
+/// 只处理 `SCALE_CONFIG_KEYS` 列出的键且该键存在时才改写；`convert_legacy_threshold` 返回 `None`（已大于 10 / 非数字 / 空）时不动。返回 `true` 表示至少改写了一个键。
 fn migrate_config_thresholds(tx: &rusqlite::Transaction<'_>) -> Result<bool> {
     let mut changed = false;
     for (key, _) in crate::core::domain::migration::SCALE_CONFIG_KEYS {

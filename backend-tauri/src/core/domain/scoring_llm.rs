@@ -1,24 +1,13 @@
 //! 大模型打分（`backend/app/scorer.py:430-590` 的平移）。
-//!
-//! 本模块**只做纯逻辑**：提示词构造、模型输出容错解析、规则初筛决策。
-//! 真正的 HTTP 调用在 `infra::llm`，经 [`LlmClient`] 端口注入——
-//! 这样解析逻辑可以毫秒级单测，不需要网络也不需要 API Key。
-//!
-//! ## 与 Python 侧的关键差异
-//!
-//! Python 的 `parse_llm_score` 把分数 clamp 到 `1..=10`（十分制）。
-//! 本项目统一百分制（SPEC-002 决策 D3），故改为 `0..=100`。
-//! 其余容错策略（markdown 围栏、平衡 JSON、截断抠分）逐条保留。
+//! 本模块**只做纯逻辑**：提示词构造、模型输出容错解析、规则初筛决策；HTTP 调用在 `infra::llm`，经 [`LlmClient`] 端口注入——解析逻辑可毫秒级单测，不需网络也不需 API Key。
+//! 与 Python 的关键差异：`parse_llm_score` 分数范围由 `1..=10` 改为 `0..=100`（SPEC-002 决策 D3 百分制），其余容错策略（markdown 围栏、平衡 JSON、截断抠分）逐条保留。
 
 use crate::core::domain::profile::Profile;
 use crate::core::domain::job::Job;
 use crate::core::scoring::{SCORE_MAX, SCORE_MIN_DEFAULT};
 
 /// 默认系统提示词。
-///
-/// 与 Python `SYSTEM_PROMPT` 的差异：分数范围由 `1-10` 改为 `0-100`。
-/// 理由见 SPEC-002 决策 D3——全链路一个刻度，避免历史上「百分制算完再压成十分制」
-/// （`scorer.py:343` 的 `max(1, min(10, -(-total // 10)))`）造成的精度损失。
+/// 与 Python `SYSTEM_PROMPT` 的差异：分数范围 `1-10` → `0-100`（SPEC-002 决策 D3 全链路一个刻度），避免「百分制算完再压成十分制」（scorer.py:343）造成的精度损失。
 pub const SYSTEM_PROMPT: &str = "你是一名资深技术招聘评估专家。请根据求职者画像，判断岗位与求职者的匹配度。\n\
 只输出 JSON，不要任何解释文字，格式：{\"score\": 0-100 的整数, \"reason\": \"一句话中文理由\"}\n\
 评分标准：100 分完美匹配；0 分完全不匹配。薪资、技术栈、经验年限、岗位方向、\
@@ -57,9 +46,7 @@ impl LlmError {
 /// 大模型客户端端口。真实实现在 `infra::llm`；测试用假实现。
 pub trait LlmClient: Send + Sync {
     /// 完成一次对话，返回 `(content, finish_reason, total_tokens)`。
-    ///
-    /// `max_tokens` 由调用方决定——推理型模型的思考 token 也计入该预算，
-    /// 这是 Python 侧用 1600/3200 两档重试的原因。
+    /// `max_tokens` 由调用方决定——推理型模型的思考 token 也计入该预算，这是 Python 侧用 1600/3200 两档重试的原因。
     fn complete(
         &self,
         system: &str,
@@ -165,11 +152,7 @@ fn truncate_chars(s: &str, limit: usize) -> String {
 }
 
 /// 从模型输出里抽出分数与理由（对齐 Python `parse_llm_score`）。
-///
-/// 容错层级，从严格到宽松：
-/// 1. 去除 ```json ... ``` 围栏
-/// 2. 从第一个 `{` 起找**平衡**的 JSON 对象并整块解析
-/// 3. JSON 被截断（`finish_reason=length` 常见）时用正则从残缺文本抠分
+/// 容错层级从严格到宽松：1 去 ```json``` 围栏；2 从第一个 `{` 起找**平衡**的 JSON 对象并整块解析；3 截断（`finish_reason=length` 常见）时用正则从残缺文本抠分。
 pub fn parse_llm_score(raw: &str) -> Option<LlmScore> {
     if raw.trim().is_empty() {
         return None;
@@ -300,9 +283,7 @@ fn extract_str_field_suffix<'a>(text: &'a str, field: &str) -> Option<&'a str> {
 }
 
 /// 把浮点分夹到 `0..=SCORE_MAX`。
-///
-/// 与 Python 的差异：Python clamp 到 `1..=10`（下限 1 是为了避免出现 0 分岗位），
-/// 百分制下 `0` 分是有意义的（完全不匹配），故下限取 0。
+/// 与 Python 的差异：Python clamp 到 `1..=10`（下限 1 避免出现 0 分岗位），百分制下 `0` 分有意义（完全不匹配），故下限取 0。
 fn clamp_score(v: f64) -> u8 {
     if v <= 0.0 {
         0
@@ -339,9 +320,7 @@ pub fn decide(use_llm: bool, rule_score: u8, prefilter: u8) -> ScoreDecision {
 }
 
 /// 调用大模型打分，带两档 token 预算重试（对齐 Python 的 `for budget in (1600, 3200)`）。
-///
-/// 之所以要重试：推理型模型（deepseek-flash / deepseek-reasoner）的思考 token
-/// 也计入 `max_tokens`，800 会被思考吃光导致 `content` 为空。
+/// 重试原因：推理型模型（deepseek-flash / deepseek-reasoner）的思考 token 也计入 `max_tokens`，800 会被思考吃光导致 `content` 为空。
 pub fn score_with_llm(
     client: &dyn LlmClient,
     job: &Job,

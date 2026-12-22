@@ -1,18 +1,11 @@
 //! sidecar 的启动配置与查找规则（纯路径计算，无副作用）。
-//!
-//! 从 `process.rs` 搬出（行为零变化）：`SidecarConfig`、`locate_script_dir`、
-//! 解释器环境变量名与 ready 超时。单独一个文件是因为「sidecar.py 到底在哪」
-//! 的搜索顺序是打包与开发态唯一的分歧点，改动都该只动这一处。
+//! 单独一个文件：`sidecar.py 在哪` 的搜索顺序是打包与开发态唯一的分歧点，改动都只动这一处。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 pub const PYTHON_ENV: &str = "AJA_PYTHON";
 
-/// 启动后等待 `ready` 事件的默认上限。
-///
-/// 实测 `python -c ""` 冷启动约 0.2 s；patchright 要等到第一次
-/// `scrape.start` 才导入（sidecar 是懒加载），所以这里只等解释器起来。
-/// 20 s 足以覆盖磁盘繁忙 / 杀软扫描期。
+/// 启动后等待 `ready` 事件的默认上限：只等解释器起来（patchright 懒加载，到 `scrape.start` 才导入），20 s 覆盖磁盘繁忙 / 杀软扫描期。
 pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 打包态 sidecar 可执行文件名（PyInstaller onedir 产物，见
@@ -27,9 +20,7 @@ pub const BUNDLED_SIDECAR: &str = if cfg!(windows) {
 pub const BUNDLED_SIDECAR_DIR: &str = "sidecar-dist";
 
 /// 解析打包态 sidecar：`<scraper/ 的上级>/sidecar-dist/jobassistant-sidecar[.exe]`。
-///
-/// 开发态 `script_dir` 是仓库里的 `scraper/`，同级不会有 `sidecar-dist/`，
-/// 因此自然退回 `python sidecar.py`；打包态两者都在 exe 旁边。
+/// 开发态同级不会有 `sidecar-dist/`，自然退回 `python sidecar.py`；打包态两者都在 exe 旁边。
 pub fn locate_bundled_sidecar(script_dir: &Path) -> Option<PathBuf> {
     let exe = script_dir
         .parent()?
@@ -45,8 +36,7 @@ pub struct SidecarConfig {
     pub program: Option<String>,
     /// `scraper/` 目录：sidecar.py 必须在这里（它靠 `__file__` 找兄弟模块）
     pub script_dir: PathBuf,
-    /// 浏览器持久化目录。**必须与现行版共用**，否则用户要重新扫码登录
-    /// （见 `scraper/sidecar.py::data_dir` 注释）。
+    /// 浏览器持久化目录。**必须与现行版共用**，否则用户要重新扫码登录（见 `scraper/sidecar.py::data_dir`）。
     pub data_dir: Option<PathBuf>,
     /// 打包态 sidecar 可执行文件；`Some` 时直接跑它，不再传 `sidecar.py`
     pub bundled: Option<PathBuf>,
@@ -78,8 +68,7 @@ impl SidecarConfig {
     }
 }
 
-/// 打包后 `scraper/` 会被释放到 exe 旁边（SPEC-002 V4），开发态则在
-/// 仓库根。全部不命中时返回 `None`，由命令层报可读错误。
+/// 打包后 `scraper/` 释放到 exe 旁边（SPEC-002 V4），开发态在仓库根。全部不命中时返回 `None`，由命令层报可读错误。
 pub fn locate_script_dir(exe_dir: Option<&Path>, manifest_dir: &Path) -> Option<PathBuf> {
 
     let mut candidates: Vec<PathBuf> = Vec::new();

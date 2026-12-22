@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use crate::core::domain::profile::DEFAULT_PROFILE;
 use crate::core::domain::rules::ExcludeRules;
+use crate::core::domain::scoring_llm::LlmClient;
+use crate::core::infra::llm::HttpLlmClient;
 use crate::core::infra::SqliteStore;
 use crate::core::sidecar::ingest::IngestConfig;
 use crate::core::sidecar::process::{locate_bundled_sidecar, SidecarConfig};
@@ -25,17 +27,13 @@ pub fn resolve_script_dir(
     exe_dir: Option<PathBuf>,
     manifest_dir: &Path,
 ) -> Result<PathBuf, String> {
-    // 起不来时必须留下痕迹：界面只会显示一句「启动抓取进程失败」，而真正的原因
-    // （找不到 sidecar.py / python 不在 PATH / ready 超时）全在这行里。
-    // 历史上 sidecar 静默死亡就是因为没人把这行打出来。
+    // 起不来时必须留下痕迹：界面只显示「启动抓取进程失败」，真正原因（找不到 sidecar.py / python 不在 PATH / ready 超时）全在这行里。
     eprintln!("[sidecar] 解析目录 exe_dir={exe_dir:?} manifest={}", manifest_dir.display());
     let located = crate::core::sidecar::process::locate_script_dir(exe_dir.as_deref(), manifest_dir);
     if let Some(dir) = located {
         return Ok(dir);
     }
-    // 打包态不发布 sidecar.py：只有 sidecar-dist/jobassistant-sidecar.exe。
-    // 这里给它一个合成的 `scraper/` 路径，`launch_session` 会据父目录找到 sidecar-dist，
-    // 此时 script_dir 本身不会被读取。
+    // 打包态不发布 sidecar.py：给一个合成的 `scraper/` 路径，`launch_session` 据父目录找到 sidecar-dist。
     if let Some(exe) = &exe_dir {
         let synthetic = exe.join("scraper");
         if crate::core::sidecar::process::locate_bundled_sidecar(&synthetic).is_some() {
@@ -49,11 +47,8 @@ pub fn resolve_script_dir(
     ))
 }
 
-/// 一次抓取任务的快照：崩溃重启时要照着原样再下发一遍。
-///
-/// 只存「用户下达过的指令」，不存任何抓取进度——进度在 [`SidecarSession`] 里，
-/// 重启时由 [`super::restart::restart_session`] 把旧计数搬到新会话上，
-/// 计数因此不会被清零。
+/// 一次抓取任务的快照：崩溃重启时照原样再下发一遍。
+/// 只存用户指令不存进度——进度在 [`SidecarSession`] 里，重启时旧计数搬到新会话，计数不会被清零。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScrapeJobSpec {
     pub script_dir: PathBuf,
@@ -62,11 +57,13 @@ pub struct ScrapeJobSpec {
     /// `0` = 交给 sidecar 的默认上限
     pub max_jd: u32,
     pub min_score: u8,
-    /// 用户筛选条件快照（来自 `scrape_defaults`，见 [`super::filters`]）。
-    /// 崩溃重启时照原样重发，不做二次解释。
+    /// 用户筛选条件快照（来自 `scrape_defaults`，见 [`super::filters`]）；崩溃重启时照原样重发，不做二次解释。
     pub filters: ScrapeFilters,
     /// 排除规则快照：否决判定留在 Rust core（`ingest`），绝不下放 sidecar。
     pub rules: ExcludeRules,
+    /// 是否对规则分 ≥ 门槛的岗位再调大模型打分（界面开关快照）。
+    /// 客户端本身不在此结构里（`Arc<dyn>` 不可 `Eq`），由 [`launch_session`] 显式注入。
+    pub use_llm: bool,
 }
 
 impl ScrapeJobSpec {
@@ -90,23 +87,22 @@ impl ScrapeJobSpec {
     }
 }
 
-/// 拉起一个 sidecar 会话（首次启动与崩溃重启走同一条路径）。
-///
-/// 首次启动与崩溃重启共用此处，避免「重启版少配了某个参数」的分叉。
+/// 拉起一个 sidecar 会话。首次启动与崩溃重启共用此处，避免「重启版少配了某个参数」的分叉。
 pub fn launch_session(
     spec: &ScrapeJobSpec,
     store: Arc<SqliteStore>,
+    llm: Option<Arc<dyn LlmClient>>,
 ) -> Result<SidecarSession, String> {
     let scfg = SidecarConfig {
         program: None,
         script_dir: spec.script_dir.clone(),
-        // data_dir 让 sidecar 用默认值（与现行版共用 %LOCALAPPDATA%\ai-job-assistant）。
-        // 改成别处会让用户被迫重新扫码登录。
+        // data_dir 用 sidecar 默认值（%LOCALAPPDATA%\ai-job-assistant），改到别处用户会被迫重新扫码登录。
         data_dir: None,
         // 打包态优先跑内嵌解释器的 sidecar.exe；开发态返回 None，走 python。
         bundled: locate_bundled_sidecar(&spec.script_dir),
     };
-    let icfg = ingest_config_for(spec);
+    let mut icfg = ingest_config_for(spec);
+    icfg.llm = llm;
     SidecarSession::start(
         scfg,
         DEFAULT_PROFILE.clone(),
@@ -120,25 +116,19 @@ pub fn launch_session(
     })
 }
 
-/// 本轮抓取的入库口径（门槛 + 排除词）。
-///
-/// 抽成 `pub` 的理由：复用已在跑的会话下发新一轮抓取时，要用它更新会话手里的
-/// 口径（`SidecarSession::set_ingest`），不能各自拼一遍——两处各写一份迟早分叉。
+/// 本轮抓取的入库口径（门槛 + 排除词）。抽成 `pub`：复用在跑会话下发新一轮时要用它更新 `SidecarSession::set_ingest`，两处各写一份迟早分叉。
 pub fn ingest_config_for(spec: &ScrapeJobSpec) -> IngestConfig {
     IngestConfig {
         min_score: spec.min_score,
         // 用户自定义排除词在此生效：不再恒用 ExcludeRules::default()
         rules: spec.rules.clone(),
+        // 客户端由 launch_session 注入；这里只带开关快照。
+        llm: None,
+        use_llm: spec.use_llm,
     }
 }
 
 /// 确保 `guard` 里有一个活着的 sidecar 会话，返回它的 pid。
-///
-/// 抽出来的理由（不只是「少复制一段」）：**此前只有「开始抓取」和「扫码登录」
-/// 能启动 sidecar**，于是想看一眼 Boss 消息的人被迫先跑一次抓取——把实现顺序
-/// 当成了操作顺序。更坑的是「扫码登录」会一直占住 sidecar 的 `_worker` 直到
-/// 登录成功或超时，期间聊天一律被「正在抓取或登录」挡回去。
-///
 /// 调用方须持有 `state.0` 的锁（这里不再加锁，否则会自锁）。
 pub fn ensure_session_locked(
     guard: &mut Option<SidecarSession>,
@@ -148,18 +138,32 @@ pub fn ensure_session_locked(
     if guard.is_none() {
         let spec = ScrapeJobSpec {
             script_dir,
-            // 只起浏览器、不下发抓取：平台/关键词/门槛在这里无意义，
-            // 但快照仍要有个合法值，登录与 session_open 不读它们。
+            // 只起浏览器、不下发抓取：平台/关键词/门槛无意义，但快照要有个合法值。
             platform: DEFAULT_PLATFORM.to_string(),
             keywords: Vec::new(),
             max_jd: 0,
             min_score: crate::core::scoring::SCORE_MIN_DEFAULT,
             filters: ScrapeFilters::default(),
             rules: ExcludeRules::default(),
+            // 只起浏览器不打分，不注入大模型客户端。
+            use_llm: false,
         };
-        let session = launch_session(&spec, store)?;
+        let session = launch_session(&spec, store, None)?;
         eprintln!("[sidecar] 已启动 pid={}", session.pid());
         *guard = Some(session);
     }
     Ok(guard.as_ref().expect("刚刚已保证存在").pid())
+}
+
+/// 把具体的 `HttpLlmClient` 快照转成 `dyn LlmClient` 句柄；仅 `spec.use_llm` 为真且客户端已配置时返回 `Some`，否则纯规则运行。
+pub fn llm_for_spec(
+    spec: &ScrapeJobSpec,
+    client: &Option<Arc<HttpLlmClient>>,
+) -> Option<Arc<dyn LlmClient>> {
+    if !spec.use_llm {
+        return None;
+    }
+    client
+        .as_ref()
+        .map(|c| Arc::clone(c) as Arc<dyn LlmClient>)
 }

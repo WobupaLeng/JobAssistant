@@ -1,8 +1,5 @@
 //! Tauri 命令层：前端与业务核心之间的唯一通道。
-//!
-//! **职责边界**：本模块只做三件事——接收参数、调用 core、把错误转成前端可读的字符串。
-//! 任何业务规则都应落在 `jobassistant-core` 里，否则领域逻辑会重新散落到
-//! 与 UI 耦合的位置（这正是重写前的病灶：`main.py` 里 40 处全局可变状态）。
+//! **职责边界**：只做三件事——接收参数、调用 core、把错误转成前端可读的字符串；业务规则一律落在 core，否则会重新散落到与 UI 耦合的位置（重写前的病灶：`main.py` 里 40 处全局可变状态）。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -17,20 +14,13 @@ use crate::core::infra::{HttpLlmClient, SqliteStore};
 use serde::{Deserialize, Serialize};
 
 /// 全局存储句柄。
-///
-/// 用 `Mutex<Option<...>>` 而不是直接持有：数据库路径要等 Tauri 解析出
-/// `app_local_data_dir` 之后才知道，`setup` 阶段才能打开。
-///
-/// 内层是 `Arc` 而不是裸值：抓取会话的入库闭包必须 `Send + 'static`，
-/// 它拿不到 `tauri::State`，只能克隆一份共享句柄带进消费线程。
+/// 用 `Mutex<Option<...>>`：数据库路径要等 Tauri 解析出 `app_local_data_dir` 后才能打开；内层是 `Arc`——抓取入库闭包必须 `Send + 'static`，拿不到 `tauri::State`，只能克隆共享句柄带进消费线程。
 pub struct StoreState(pub Mutex<Option<Arc<SqliteStore>>>);
 
 /// 大模型客户端句柄。
-///
-/// 与 `StoreState` 一样用 `Mutex<Option<...>>`：密钥要从 `app_config` 表读，
-/// 而那张表要等数据库打开之后才可读。**没配密钥不是错误**——应用照常以规则
-/// 打分运行，只是 UI 上「启用大模型」的开关应保持不可用。
-pub struct LlmState(pub Mutex<Option<HttpLlmClient>>);
+/// 与 `StoreState` 一样 `Mutex<Option<...>>`：密钥要从 `app_config` 表读，而那张表要等数据库打开才可读。
+/// **没配密钥不是错误**——应用照常以规则打分运行，只是 UI 上「启用大模型」的开关应保持不可用。
+pub struct LlmState(pub Mutex<Option<Arc<HttpLlmClient>>>);
 
 impl LlmState {
     pub fn empty() -> Self {
@@ -39,9 +29,7 @@ impl LlmState {
 }
 
 /// 从配置表构造大模型客户端。
-///
-/// 返回 `None` 表示「没有可用配置」——调用方据此把开关置灰，而不是报错。
-/// 金额/模型等细节全部走配置，Rust 侧不写死任何密钥。
+/// 返回 `None` 表示「没有可用配置」——调用方据此把开关置灰，而不是报错。金额/模型等细节全走配置，Rust 侧不写死任何密钥。
 pub fn build_llm_client(
     api_key: Option<String>,
     base_url: Option<String>,
@@ -65,9 +53,7 @@ fn cfg_text<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)], want: &str) -> Optio
 }
 
 /// 连同温度一起构造客户端（启动与保存两条路径都用它）。
-///
-/// 温度必须跟密钥、模型在**同一次**读取里拿到，否则「保存了温度但要重启才
-/// 生效」会变成只有用户能发现的问题。
+/// 温度必须跟密钥、模型在**同一次**读取里拿到，否则「保存了温度但要重启才生效」只有用户能发现。
 pub fn build_llm_client_with_temperature<K: AsRef<str>, V: AsRef<str>>(
     pairs: &[(K, V)],
 ) -> Option<HttpLlmClient> {
@@ -80,9 +66,7 @@ pub fn build_llm_client_with_temperature<K: AsRef<str>, V: AsRef<str>>(
 }
 
 /// 把内部错误转成前端字符串。
-///
-/// Tauri 命令的 `Err` 类型必须是 `Serialize`；用 `String` 最直接，
-/// 但**不要**把带路径的底层错误原样抛给 UI——下面统一加前缀便于排查。
+/// Tauri 命令的 `Err` 类型必须是 `Serialize`，用 `String` 最直接；不要把带路径的底层错误原样抛给 UI——统一加前缀便于排查。
 pub(crate) type CmdResult<T> = Result<T, String>;
 
 pub(crate) fn store_err(e: impl std::fmt::Display) -> String {
@@ -90,9 +74,7 @@ pub(crate) fn store_err(e: impl std::fmt::Display) -> String {
 }
 
 /// 取存储句柄；未初始化时给出明确提示而不是 panic。
-///
-/// 克隆 `Arc` 后在锁外调用：抓取入库是唯一会让 SQLite 写入与列表查询
-/// 抢锁的路径，把锁持有时间压到最短。
+/// 克隆 `Arc` 后在锁外调用：抓取入库是唯一会让 SQLite 写入与列表查询抢锁的路径，锁持有时间压到最短。
 pub fn with_store<T>(
     state: &StoreState,
     f: impl FnOnce(&SqliteStore) -> CmdResult<T>,
@@ -106,9 +88,7 @@ pub fn with_store<T>(
 }
 
 /// 取一份可带进后台线程的存储句柄（抓取会话入库用）。
-///
-/// 与 `with_store` 的区别：这里把 `Arc` 交出去，调用方在**自己的线程**里
-/// 长期持有，不占用 `StoreState` 的锁。
+/// 与 `with_store` 的区别：这里把 `Arc` 交出去，调用方在**自己的线程**里长期持有，不占 `StoreState` 的锁。
 pub fn store_handle(state: &StoreState) -> CmdResult<Arc<SqliteStore>> {
     let guard = state.0.lock().map_err(|_| "存储锁已中毒".to_string())?;
     guard
@@ -120,16 +100,11 @@ pub fn store_handle(state: &StoreState) -> CmdResult<Arc<SqliteStore>> {
 // ---------- 数据层 ----------
 
 /// 列表查询入参。字段全部可选，缺省即「不限制」。
-///
-/// **`alias` 不能删**（AGENTS.md 3.2）：前端发驼峰（`minScore` / `includeRejected`
-/// / `rejectedOnly`），Rust 字段是蛇形，serde 对未知字段不报错——少了 alias，
-/// 界面上勾的「包含不投递」「只看不投递」会被静默丢弃。
+/// **`alias` 不能删**（AGENTS.md 3.2）：前端发驼峰（`minScore`/`includeRejected`/`rejectedOnly`），serde 对未知字段不报错——少了 alias，界面上勾的「包含不投递」「只看不投递」会被静默丢弃。
 #[derive(Debug, Deserialize)]
 pub struct ListJobsArgs {
     /// 状态页签：`pending` | `delivered` | `rejected`（旧版 `web/` 的 listTab）。
-    ///
-    /// 有值时**覆盖** `status` / `include_rejected` / `rejected_only` 三个字段，
-    /// 页签的完整语义见 `JobQuery::for_tab`。
+    /// 有值时**覆盖** `status` / `include_rejected` / `rejected_only`，页签完整语义见 `JobQuery::for_tab`。
     #[serde(default)]
     pub tab: Option<String>,
     pub status: Option<String>,
@@ -154,8 +129,7 @@ pub struct ListJobsArgs {
 
 impl ListJobsArgs {
     fn into_query(self) -> JobQuery {
-        // 页签优先：一个 `tab` 就决定 status 与两个否决开关，避免前端三处拼参数
-        // 拼出「未投递却带否决位」这种自相矛盾的组合。
+        // 页签优先：一个 tab 决定 status 与两个否决开关，避免前端拼出「未投递却带否决位」的自相矛盾组合
         let tabbed = self.tab.as_deref().map(JobQuery::for_tab);
         let ascending = match self.order.as_deref() {
             Some("asc") => true,
@@ -198,9 +172,7 @@ pub fn get_job(state: tauri::State<'_, StoreState>, job_id: String) -> CmdResult
 use crate::core::domain::store_ports::{DecisionRecord, DecisionStore, JobAdminStore};
 
 /// 三个页签的条数（图 2 的「未投递 / 已投递 / 不投递」）。
-///
-/// 三条 COUNT 各自复用 `push_job_filters`，与列表用的是同一套 WHERE——
-/// 否则会出现「页签说 18 条，点进去列表只有 17 条」这种无法解释的漂移。
+/// 三条 COUNT 各自复用 `push_job_filters`，与列表同一套 WHERE——否则会出现「页签说 18 条，点进去列表只有 17 条」的漂移。
 #[tauri::command]
 pub fn job_tab_counts(state: tauri::State<'_, StoreState>) -> CmdResult<crate::core::domain::JobTabCounts> {
     with_store(&state, |s| count_tabs(s).map_err(store_err))
@@ -215,9 +187,7 @@ fn count_tabs(s: &SqliteStore) -> Result<crate::core::domain::JobTabCounts, crat
 }
 
 /// 批量改判的统一入参。
-///
-/// `jobIds` 是前端驼峰写法；漏了 alias 会让「批量标记」按钮点了没反应
-/// ——正是 AGENTS.md 3.2 记录的那种静默失效。
+/// `jobIds` 是前端驼峰写法；漏了 alias 会让「批量标记」按钮点了没反应——正是 AGENTS.md 3.2 记录的静默失效。
 #[derive(Debug, Deserialize)]
 pub struct JobIdsArgs {
     #[serde(default, alias = "jobIds")]
@@ -281,9 +251,7 @@ pub fn unmark_delivered(state: tauri::State<'_, StoreState>, args: JobIdsArgs) -
 // ---------- 决策记录 ----------
 
 /// 决策记录入参。
-///
-/// 两种翻页方向互斥：`afterId` 取「比它更新」的记录（追新），
-/// `beforeId` 取「比它更旧」的记录（决策日志的无限滚动，传上一页最后一条的 id）。
+/// 两种翻页方向互斥：`afterId` 取「比它更新」的记录（追新），`beforeId` 取「比它更旧」的记录（决策日志无限滚动，传上一页最后一条的 id）。
 #[derive(Debug, Deserialize)]
 pub struct DecisionsArgs {
     pub limit: Option<u32>,
@@ -324,8 +292,7 @@ pub struct DecisionCount {
     pub count: i64,
 }
 
-/// 各决策行为的条数。分档（排除/入库/其它）由前端按 `decisionTone` 归属，
-/// 后端只负责按原值 `GROUP BY`，避免两套口径漂移。
+/// 各决策行为的条数。分档（排除/入库/其它）由前端按 `decisionTone` 归属，后端只按原值 `GROUP BY`，避免两套口径漂移。
 #[tauri::command]
 pub fn decision_counts(state: tauri::State<'_, StoreState>) -> CmdResult<Vec<DecisionCount>> {
     let rows = with_store(&state, |s| s.decision_counts().map_err(store_err))?;
@@ -376,9 +343,7 @@ pub fn migrate_scores(state: tauri::State<'_, StoreState>) -> CmdResult<bool> {
 // ---------- 打分 ----------
 
 /// 打分入参。字段名与 Boss 列表页字段保持一致，便于抓取层直接透传。
-///
-/// `use_llm` / `llm_prefilter` / `filters` 三者都可省略，省略时按
-/// 「纯规则、初筛线取默认值」处理，旧调用方无需改动。
+/// `use_llm` / `llm_prefilter` / `filters` 都可省略，省略时按「纯规则、初筛线取默认值」处理，旧调用方无需改动。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ScoreArgs {
@@ -462,9 +427,7 @@ impl From<ScoreOutcome> for ScoreReply {
 }
 
 /// 统一打分入口：规则 → （可选）规则初筛 → （可选）大模型。
-///
-/// 未配置密钥时即使 `use_llm=true` 也自动退回规则分，不会报错，
-/// 因为「没配密钥」是正常状态而不是故障。
+/// 未配置密钥时即使 `use_llm=true` 也自动退回规则分，不报错——「没配密钥」是正常状态而不是故障。
 #[tauri::command]
 pub fn score_job(
     store_state: tauri::State<'_, StoreState>,
@@ -476,9 +439,8 @@ pub fn score_job(
     let bare: Option<&dyn LlmClient> = guard
         .as_ref()
         .and_then(|g| g.as_ref())
-        .map(|c| c as &dyn LlmClient);
-    // 计费口径的累计装在客户端边界（ADR-005），打分决策与回传语义零改动。
-    // 本命令签名不可失败：库还没初始化时降级为裸 client，只记一条 warn。
+        .map(|c| &**c as &dyn LlmClient);
+    // 计费口径的累计装在客户端边界（ADR-005），打分决策与回传语义零改动；本命令签名不可失败：库未初始化时降级为裸 client，只记一条 warn。
     let warn = |m: &str| crate::commands_logs::push("warn", m);
     let store = store_handle(&store_state).ok();
     let meter = match (bare, store.as_deref()) {
@@ -522,8 +484,7 @@ pub fn update_score(
     source: String,
     reason: String,
 ) -> CmdResult<()> {
-    // 越界分数一旦落库就再也分不清是「旧制没迁移」还是「写错了」，
-    // 所以入口处直接拒绝，而不是静默 clamp。
+    // 越界分数一旦落库就分不清是「旧制没迁移」还是「写错了」，入口直接拒绝而不是静默 clamp
     let max = crate::core::scoring::SCORE_MAX;
     if score > max {
         return Err(format!("分数 {score} 超出 0-{max} 范围"));
@@ -538,10 +499,7 @@ pub fn update_score(
 // ---------- 全量重算（SPEC-002 第 3.3 节） ----------
 
 /// 重算入参。
-///
-/// 分页是**调用方驱动**的：界面上一批一批地算，每批返回一个游标，
-/// 下一批带着游标继续。这样长时间重算不会让一个命令卡住事件循环，
-/// 用户也能中途停下。
+/// 分页是**调用方驱动**的：一批一批算，每批返回游标，下一批带游标继续——长时间重算不卡事件循环，用户也能中途停下。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct RescoreArgs {
@@ -551,8 +509,7 @@ pub struct RescoreArgs {
     /// 本批最多算几条，默认 50，夹在 1..=500
     #[serde(default)]
     pub limit: Option<u32>,
-    /// 是否走大模型。**默认 false**：全库走大模型是按条计费的操作，
-    /// 必须由用户显式打开，不能因为上次的开关状态被静默继承。
+    /// 是否走大模型。**默认 false**：全库走大模型是按条计费的操作，必须由用户显式打开，不能被上次开关状态静默继承。
     #[serde(default, alias = "useLlm")]
     pub use_llm: bool,
     #[serde(default, alias = "llmPrefilter")]
@@ -610,11 +567,8 @@ pub struct RescoreChangeReply {
 }
 
 /// 用当前口径重算一批岗位的分数。
-///
-/// 迁移到百分制之后，存量分数仍是旧口径算出来的，必须提供这个入口
-/// 让用户主动重算（SPEC-002 第 3.3 节）。**只改分数，不改排除结论**——
-/// 是否被排除由 `rejected` 列决定，重算不碰它，避免「重算一次把用户手动
-/// 放行的岗位又踢掉」。
+/// 迁移到百分制之后存量分数仍是旧口径算的，必须提供入口让用户主动重算（SPEC-002 第 3.3 节）。
+/// **只改分数，不改排除结论**——被排除与否由 `rejected` 列决定，重算不碰它，避免「重算一次把用户手动放行的岗位又踢掉」。
 #[tauri::command]
 pub fn rescore_jobs(
     state: tauri::State<'_, StoreState>,
@@ -628,12 +582,11 @@ pub fn rescore_jobs(
             guard
                 .as_ref()
                 .and_then(|g| g.as_ref())
-                .map(|c| c as &dyn LlmClient)
+                .map(|c| &**c as &dyn LlmClient)
         } else {
             None
         };
-        // 计费口径的累计装在客户端边界（ADR-005）：全量重算的逐条调用每轮都计。
-        // `with_store` 已保证库已初始化；计数落库失败只 warn，不失败业务。
+        // 计费口径的累计装在客户端边界（ADR-005）：全量重算的逐条调用每轮都计（with_store 已保证库已初始化）；计数落库失败只 warn，不失败业务。
         let warn = |m: &str| crate::commands_logs::push("warn", m);
         let meter = bare.map(|c| TokenMeter::new(c, s, TokenKind::Score, &warn));
         let client: Option<&dyn LlmClient> = match meter.as_ref() {
@@ -678,12 +631,10 @@ impl From<crate::core::domain::rescore::RescoreOutcome> for RescoreReply {
 // ---------- 初始化 ----------
 
 /// 打开数据库并完成补列。由 `setup` 阶段调用。
-///
 /// 路径由调用方给出，本函数不猜测目录——测试可以传临时路径。
 pub fn open_store(db_path: PathBuf) -> Result<Arc<SqliteStore>, String> {
     if let Some(parent) = db_path.parent() {
-        // 目录不存在时 SQLite 只会报「unable to open database file」，
-        // 这里先建好并给出可读的错误
+        // 目录不存在时 SQLite 只报「unable to open database file」，先建好并给出可读错误
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("无法创建数据目录 {}：{e}", parent.display()))?;
     }
@@ -702,7 +653,6 @@ pub const CFG_TEMPERATURE: &str = "temperature";
 pub const CFG_GREET_TEMPERATURE: &str = "greet_temperature";
 
 /// 从 `app_config` 的键值对里挑出大模型需要的三项。
-///
 /// 抽成不碰数据库的纯函数，是为了能在没有 SQLite 的环境下单测。
 pub fn pick_llm_config<K, V>(pairs: impl IntoIterator<Item = (K, V)>) -> (Option<String>, Option<String>, Option<String>)
 where
@@ -855,8 +805,7 @@ mod tests {
 
     #[test]
     fn tab_overrides_status_and_rejection_flags() {
-        // 页签优先：即使前端同时发了 status/rejectedOnly，delivered 页签也必须
-        // 是「已投递」而不是被判成「只看否决」
+        // 页签优先：即使前端同时发了 status/rejectedOnly，delivered 页签也必须是「已投递」而不是「只看否决」
         let q = raw_args(serde_json::json!({
             "tab": "delivered",
             "status": "pending",

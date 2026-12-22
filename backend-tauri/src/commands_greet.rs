@@ -1,11 +1,6 @@
 //! 打招呼相关的命令：AI 生成话术 + 一键发给 HR。
-//!
-//! 拆成两个独立步骤，不合成一个「自动打招呼」的黑盒命令：
-//! - `greet_draft`：只生成文本，**不碰浏览器、不往外发任何东西**，可以先看再改；
-//! - `greet_one`：把（用户确认过的）文本真的发出去，走聊天通道。
-//!
-//! 这样「生成」失败不会连带「发送」失败，用户也能在发之前改字。老版把两步
-//! 揉在 `/api/auto-greet/one` 里，生成慢了就像整个功能卡住。
+//! 拆成两个独立步骤：`greet_draft` 只生成文本（**不碰浏览器、不外发**），`greet_one` 把用户确认过的文本真的发出去，走聊天通道。
+//! 「生成」失败不连带「发送」失败，用户可在发之前改字；老版把两步揉在 `/api/auto-greet/one` 里，生成慢了就像整个功能卡住。
 
 use crate::core::domain::greeting::{
     write_greeting_with, Greeting, GreetingProfile, DEFAULT_PROMPT,
@@ -25,9 +20,7 @@ use crate::core::infra::HttpLlmClient;
 type CmdResult<T> = Result<T, String>;
 
 /// 把真 HTTP 客户端包成「话术温度」的 `LlmClient`。
-///
-/// 为什么要包这一层：`domain::scoring_llm::LlmClient` 的 `complete` 没有温度
-/// 参数（端口是纯领域契约），而 `HttpLlmClient` 的默认实现用的是**打分**温度。
+/// 要包这层：`domain::scoring_llm::LlmClient::complete` 没有温度参数（纯领域契约），`HttpLlmClient` 默认实现用的是**打分**温度。
 /// 话术若直接走默认实现，配置里的话术温度就永远不生效。
 struct GreetClient<'a>(&'a HttpLlmClient);
 
@@ -59,15 +52,12 @@ pub struct GreetArgs {
     pub experience: Option<String>,
     #[serde(default)]
     pub jd: Option<String>,
-    /// HR 刚说的话（聊天页「生成回复」用）。非空时提示词会带上这段原话，
-    /// 并要求模型接话而不是重新自我介绍。
+    /// HR 刚说的话（聊天页「生成回复」用）：非空时提示词带上原话并要求模型接话而不是重新自我介绍。
     #[serde(default)]
     pub reply: Option<String>,
-    /// 聊天页的「重新生成」：后端按公司名找出库里匹配度最高的那条岗位，
-    /// 用它的完整 JD（列表接口里 `jd_text` 是空的，聊天页拿不到）。
+    /// 聊天页「重新生成」：后端按公司名找出库里匹配度最高的岗位，用它的完整 JD（列表接口里 `jd_text` 为空，聊天页拿不到）。
     #[serde(default, alias = "findByCompany")]
     pub find_by_company: Option<String>,
-    /// 是否用大模型。默认 true——用户点「生成话术」就是想要模型写，
     /// 是否用大模型。默认 true——用户点「生成话术」就是想要模型写，
     /// 没配 key 时 `write_greeting` 会自动降级到规则话术并给出原因。
     #[serde(default = "default_true", alias = "useLlm")]
@@ -89,9 +79,7 @@ pub struct GreetReply {
     /// 本次实际用掉的岗位 id（为空表示没用库内岗位，只按标题/公司写）
     pub job_id: String,
     /// 本次提示词里**有没有真的带上 JD 正文**。
-    ///
-    /// 单独回传而不是让前端猜：聊天页拿不到 JD（好友列表没有这个字段），
-    /// 界面要能一眼看出「这句是拿整段 JD 写的」还是「只有公司名和岗位名」。
+    /// 单独回传不让前端猜：聊天页拿不到 JD（好友列表没有该字段），界面要能看出「这句是拿整段 JD 写的」还是「只有公司名和岗位名」。
     pub jd_used: bool,
     /// 是否用了 HR 的回复（「生成回复」路径）。
     pub reply_used: bool,
@@ -112,10 +100,8 @@ impl From<Greeting> for GreetReply {
 }
 
 /// 按公司名找库里最像的那条岗位（聊天页没有 job_id，只有公司名）。
-///
-/// 直接拿 `JobQuery::for_tab("pending")` 的前 200 条在前端做匹配不对——那会把
-/// 「同一公司下的哪条岗位」这件事交给排序。这里只在**公司名归一化后相等**的
-/// 候选里挑：有 JD 的优先，其次分数高的。找不到返回 `None`（调用方退回按名字生成）。
+/// 不能拿 pending 前 200 条在前端匹配——那把「同公司哪条岗位」交给排序。这里只在**公司名归一化后相等**的候选里挑：有 JD 的优先，其次分数高。
+/// 找不到返回 `None`（调用方退回按名字生成）。
 fn find_job_by_company(
     store: &dyn JobStore<Error = crate::core::infra::StoreError>,
     company: &str,
@@ -162,9 +148,7 @@ fn norm_company(s: &str) -> String {
 }
 
 /// 把配置里的技能文本切成技能数组。
-///
-/// 用户在配置里可以写「Java, Spring Boot、MySQL」任意分隔符混着来，
-/// 老版 `profile_with_skills` 用的正是 `[,，、;；/\n]`。照抄，不另发明一套。
+/// 用户可混用任意分隔符（「Java, Spring Boot、MySQL」），老版 `profile_with_skills` 用的正是 `[,，、;；/\n]`。照抄，不另发明一套。
 pub(crate) fn split_skills(raw: &str) -> Vec<String> {
     raw.split(|c: char| matches!(c, ',' | '，' | '、' | ';' | '；' | '/' | '\n'))
         .map(|s| s.trim().to_string())
@@ -173,17 +157,25 @@ pub(crate) fn split_skills(raw: &str) -> Vec<String> {
 }
 
 /// 组装「我是谁」。
-///
-/// - 年限与方向取自 `DEFAULT_PROFILE`（用户没有单独改年限的入口）；
-/// - 技能以配置 `skills` 为准，留空才退回画像自带的核心/加分技能。
+/// 年限与方向取自 `DEFAULT_PROFILE`（用户没有单独改年限的入口）；技能以配置 `skills` 为准，留空才退回画像自带的核心/加分技能。
 pub(crate) fn profile_from_store(
     store: &dyn ConfigStore<Error = crate::core::infra::StoreError>,
 ) -> GreetingProfile {
     let skills_raw = store.get_config("skills", "").unwrap_or_default();
     let skills = split_skills(&skills_raw);
+    // 本地简历（外挂路径，仅作大模型补充上下文）：读取失败降级为不带简历并记 warn（只记错误类别，不记简历内容）。
+    let resume_path = store.get_config("resume_path", "").unwrap_or_default();
+    let resume = match crate::core::infra::resume::read_resume_text(&resume_path) {
+        Ok(text) => text,
+        Err(e) => {
+            crate::commands_logs::push("warn", &format!("简历读取失败，已降级为不带简历：{e}"));
+            None
+        }
+    };
     GreetingProfile {
         years: DEFAULT_PROFILE.years,
         title: DEFAULT_PROFILE.title.to_string(),
+        resume,
         skills: skills.clone(),
         core_skills: if skills.is_empty() {
             DEFAULT_PROFILE
@@ -207,15 +199,8 @@ pub(crate) fn profile_from_store(
 }
 
 /// 生成一句话术。**不发送**，纯预览。
-///
-/// 同一条命令服务三种用法（前端都带 `company`，区别只在另外两个字段）：
-/// - 首次：「重建」带 `findByCompany` → 后端按公司名翻出库内岗位的完整 JD；
-/// - 重新生成：与上一次入参一致，模型温度会给出不同措辞；
-/// - 生成回复：多带 `reply`（HR 刚说的话）。
-///
-/// **`async` 不是为了并发，是为了不占主线程**：同步命令由 Tauri 在主线程执行，
-/// 而这里要等一次大模型 HTTP（`write_greeting_with`）。留在主线程上，
-/// 生成期间窗口拖不动、别的按钮点不动——用户明确要求「等待远端数据时界面照常可用」。
+/// 同一条命令服务三种用法（前端都带 `company`）：首次「重建」带 `findByCompany`（翻出库内岗位完整 JD）；重新生成与上次入参一致（温度给出不同措辞）；生成回复多带 `reply`（HR 刚说的话）。
+/// **`async` 不是为了并发，是为了不占主线程**：要等一次大模型 HTTP，留在主线程生成期间窗口拖不动——用户明确要求「等待远端数据时界面照常可用」。
 #[tauri::command]
 pub async fn greet_draft(
     store_state: tauri::State<'_, StoreState>,
@@ -285,21 +270,18 @@ pub async fn greet_draft(
     };
     let profile = profile_from_store(&*store);
 
-    // 3) 大模型可选。照抄 `score_job` 的写法：`guard` 是
-    //    `LockResult<MutexGuard<Option<HttpLlmClient>>>`，所以 `as_ref` 要两次。
+    // 3) 大模型可选。照抄 score_job 的写法：guard 是 LockResult<MutexGuard<Option<HttpLlmClient>>>，所以 as_ref 要两次。
     let guard = llm_state.0.lock().ok();
     let http: Option<&HttpLlmClient> = if args.use_llm {
-        guard.as_ref().and_then(|g| g.as_ref())
+        guard.as_ref().and_then(|g| g.as_ref()).map(|c| &**c)
     } else {
         None
     };
 
-    // 话术温度与打分温度是两份配置：`LlmClient::complete` 只会用打分温度，
-    // 所以话术这边用 `GreetClient` 包一层，把请求的温度换成话术那一档。
+    // 话术温度与打分温度是两份配置：LlmClient::complete 只会用打分温度，所以用 GreetClient 包一层换成话术档。
     // 计费口径的累计装在端口边界（ADR-005），回传 tokens 语义不变。
     let warn = |m: &str| crate::commands_logs::push("warn", m);
-    // 包一层要先落地成局部变量：`TokenMeter::new(&GreetClient(c), ..)` 借的是
-    // 临时值，出了这一行就悬空（E0515）。先 bind，生命周期跟着函数体。
+    // 包一层要先落地成局部变量：TokenMeter::new(&GreetClient(c), ..) 借的是临时值，出了这一行就悬空（E0515）；先 bind，生命周期跟着函数体。
     let greet_client = http.map(GreetClient);
     let meter = greet_client
         .as_ref()
@@ -318,12 +300,7 @@ pub async fn greet_draft(
 }
 
 /// 把一句话术发给指定 HR。这是**真实外发动作**，前端必须先让用户确认。
-///
-/// 可选的 `jobId`：从聊天页对着某条会话打招呼时带上它，发出去之后**顺带把该岗位
-/// 标记为已投递**。不带就得用户去岗位列表手动标一次——用户报「打招呼后没进已投递列表」。
-///
-/// `async` 的理由同 `greet_draft`：`ChatSend` 要等 sidecar 回执，
-/// 留在主线程上会让窗口在发送期间拖不动。
+/// 可选 `jobId`：发出去之后**顺带把该岗位标记为已投递**（不带就得手动标——曾出现「打招呼后没进已投递列表」）。`async` 理由同 `greet_draft`：ChatSend 等回执不能占主线程。
 #[tauri::command]
 pub async fn greet_one(
     scrape: tauri::State<'_, ScrapeState>,

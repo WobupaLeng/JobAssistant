@@ -1,16 +1,6 @@
-//! 词元计数装饰器：在 `LlmClient::complete` 边界累计真实消耗。
-//!
-//! ADR-005: docs/adr/ADR-005-legacy-token-accumulation.md
-//!
-//! **为什么装在边界而不是按回传值累计**：话术两档预算重试（1200→3000）与打分
-//! 重试（1600→3200）只把**最后一轮成功**的 tokens 写进回传，失败与空内容降级
-//! 一律回传 0。推理型模型思考吃光整档预算时实际消耗最大、回传恰为 0——按回传值
-//! 累计会系统性少计。`infra::llm::parse_completion` 对空内容也返回 `Ok` 并带真实
-//! usage，所以边界能在 domain 丢弃之前捕获每一轮已解析的用量。
-//!
-//! **职责边界**：本模块只做「透传 + 计数」，不改打分决策顺序、不改重试与降级
-//! 语义、不改 `reply.tokens` 的含义（后者＝本次成功生成的归属消耗，计数器＝计费
-//! 口径，两者数值可以不同，是有意设计）。落库走 `ConfigStore` 端口，不碰 SQL。
+//! 词元计数装饰器：在 `LlmClient::complete` 边界累计真实消耗（ADR-005）。
+//! 装在边界而非按回传值累计：两档预算重试只把**最后一轮成功**的 tokens 写进回传，失败/空内容降级一律回传 0；推理型模型思考吃光整档预算时实际消耗最大、回传恰为 0——按回传值累计会系统性少计。
+//! 只做「透传 + 计数」：不改打分决策顺序、重试与降级语义；`reply.tokens`（本次成功生成的归属消耗）与计数器（计费口径）可以不同，是有意设计。落库走 `ConfigStore` 端口，不碰 SQL。
 
 use super::scoring_llm::{LlmClient, LlmError};
 use super::store_ports::ConfigStore;
@@ -223,6 +213,7 @@ mod tests {
             skills: Vec::new(),
             core_skills: vec!["Java".to_string()],
             bonus_skills: Vec::new(),
+            resume: None,
         };
 
         let g = write_greeting(Some(&meter), None, &job, &profile);

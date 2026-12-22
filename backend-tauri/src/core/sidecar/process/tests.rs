@@ -101,12 +101,7 @@ use super::handle::SidecarError;
         assert!(matches!(parse_line(""), LineParse::Malformed));
     }
 
-    /// 回归用例：命令回执曾经被 `unwrap_or_else(Malformed)` 包装成「无法解析」。
-    ///
-    /// 实测现象是点「开始抓取」后浏览器还没起来，feed 里就先冒出一行
-    /// `无法解析：{"id": "c1", "ok": true, "data": {"accepted": true}}`。
-    /// 单测当时全绿，因为只断定了 `parse_line(..).is_none()`，
-    /// 没有覆盖调用方把这个 `None` 解释成了什么。
+    /// 回归用例：命令回执曾被 `unwrap_or_else(Malformed)` 包装成「无法解析」（单测只断言 `is_none()`，没覆盖调用方怎么解释 `None`）。
     #[test]
     fn scrape_start_reply_is_not_malformed() {
         let reply = r#"{"id":"c1","ok":true,"data":{"accepted":true}}"#;
@@ -223,12 +218,7 @@ use super::handle::SidecarError;
         }
     }
 
-    /// 回归：临时克隆出 scope 不得关停仍在用的 sidecar。
-    ///
-    /// `SidecarHandle` 是 Arc 克隆共享，`handle_clone()` 供 login_status /
-    /// 聊天做锁外请求。历史上 `Drop` 无条件 shutdown，请求结束克隆被丢弃
-    /// 就会关 stdin 杀进程（KILL_ON_JOB_CLOSE 连带整棵 Chrome 树）——
-    /// 前端挂载时的 login_status 兜底查询会杀死刚拉起的 sidecar。
+    /// 回归：临时克隆出 scope 不得关停仍在用的 sidecar——`Drop` 无条件 shutdown 时，前端挂载的 login_status 兜底查询会杀死刚拉起的 sidecar（连带整棵 Chrome 树）。
     #[test]
     fn dropping_handle_clone_keeps_sidecar_alive() {
         let dir = std::env::temp_dir().join(format!("aja-clone-drop-{}", std::process::id()));
@@ -269,8 +259,7 @@ use super::handle::SidecarError;
 
     // ---- 回执路由 ----
     //
-    // 聊天是请求/应答：命令发出去必须能等到同一个 id 的回执。这些用例盯住
-    // 的正是「回执被静默丢掉」这个失效模式——它不会报错，只会让界面点了没反应。
+    // 这些用例盯住「回执被静默丢掉」这个失效模式——不报错，只会让界面点了没反应。
 
     fn pending_map() -> Mutex<HashMap<String, Sender<SidecarReply>>> {
         Mutex::new(HashMap::new())
@@ -309,11 +298,7 @@ use super::handle::SidecarError;
         assert_eq!(reply.into_result().unwrap_err(), "未登录");
     }
 
-    /// sidecar 发的 `error` 是**对象**（`{"code","msg"}`），不是字符串。
-    ///
-    /// 这条用例盯的是一个真实发生过的静默故障：`error` 只按字符串解析，于是
-    /// 每个失败帧的原因都变成 `None`，界面统一显示「sidecar 未给出失败原因」，
-    /// 排查时完全无从下手。
+    /// sidecar 发的 `error` 是**对象**（`{"code","msg"}`），不是字符串。只按字符串解析时失败原因全变 `None`，界面统一显示「未给出失败原因」无从排查。
     #[test]
     fn route_reply_carries_object_error_msg() {
         let pending = pending_map();

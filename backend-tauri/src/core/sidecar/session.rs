@@ -1,24 +1,15 @@
 //! sidecar 会话：把「进程」与「入库判定」缝在一起。
-//!
-//! [`SidecarSession`] 持有一个已就绪的 [`SidecarHandle`] 和一个后台消费线程：
-//! 线程逐行读事件，`job.scraped` 立刻走 [`crate::core::sidecar::ingest::prepare`]
-//! 判定，达标就 `insert_job`，并把每一条结论转成 [`SessionUpdate`] 交给调用方
-//! （应用层再推给前端）。
-//!
-//! **为什么判定放在消费线程里**：抓一页可能来 15 条岗位，每条都要 `insert_job`
-//! （SQLite 写锁）。如果放到命令线程，用户在抓取中打开列表就会跟写入抢
-//! 同一把锁；放到消费线程后，命令线程只做「非阻塞取进度」。
-//!
-//! 依赖注入用闭包而不是直接收 `SqliteStore`：本模块因此不依赖 `rusqlite`，
-//! 单测可以用内存计数器替代真实数据库，验证「达标才写、重复不写」的判定链。
+//! [`SidecarSession`] 持有 [`SidecarHandle`] 与后台消费线程：逐行读事件，`job.scraped` 立刻走 ingest::prepare 判定，达标就入库，每条结论转成 [`SessionUpdate`] 交给调用方。
+//! 判定放消费线程：抓一页可能来 15 条岗位每条都要 `insert_job`（SQLite 写锁），放命令线程会与列表查询抢锁。依赖注入用闭包，本模块因此不依赖 `rusqlite`，单测可用内存计数器。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::core::domain::job::{Job, SensitiveEntry, SensitiveKind};
+use crate::core::domain::job::{Job, ScoreSource, SensitiveEntry, SensitiveKind};
 use crate::core::domain::profile::Profile;
+use crate::core::domain::scoring_llm::score_with_llm;
 use crate::core::sidecar::ingest::{
     decision_note, prescan, prepare, DecisionNote, IngestConfig, IngestVerdict, PreScan,
 };
@@ -105,11 +96,7 @@ pub trait JobSink: Send + 'static {
 }
 
 /// 敏感库查询的注入点。
-///
-/// sidecar 在**打开详情页之前**先用它筛一遍：命中就整条跳过，既省下 3~6 秒
-/// 的详情页，也不会把用户已经处理过的岗位再推一遍。
-///
-/// 返回 `Some((原因, 是否已入库))`。默认实现全不命中，供不关心筛选的调用方使用。
+/// sidecar 在**打开详情页之前**先用它筛一遍：命中就整条跳过，省 3~6 秒详情页，也不会把已处理岗位再推一遍。返回 `Some((原因, 是否已入库))`，默认实现全不命中。
 pub trait SensitiveLookup: Send + 'static {
     fn hit(&mut self, platform: &str, company: Option<&str>, title: Option<&str>)
         -> Option<(String, bool)>;
@@ -156,31 +143,20 @@ where
 }
 
 /// 入库端口：写岗位 + 记敏感库 + 记决策日志。
-///
-/// 拆成三个方法而不是一个，是因为「已入库」「被否决」在敏感库里是两种
-/// `kind`，而 session 层只知道本次结论、不该知道表结构；决策日志又是第三张表。
-///
-/// **三个方法都没有默认实现，这是刻意的。** 决策日志曾经整条写入链缺失
-/// （`jd_decisions` 里只有 `rescore` 一种 kind 有数据，界面一半是空的），
-/// 修法若留一个「默认什么都不做」的方法，任何新的实现忘写都照样编译通过、
-/// 测试照样绿灯，故障只是从「写错」变成「静默恒空」——同一个坑换个位置再踩一次。
-/// 忘写必须编译失败，这是唯一可靠的护栏。
+/// 拆成三个方法：「已入库」「被否决」在敏感库里是两种 `kind`，决策日志又是第三张表；session 层只知道本次结论、不该知道表结构。
+/// **三个方法都没有默认实现，这是刻意的**：留「默认什么都不做」的方法会让忘写静默恒空（`jd_decisions` 曾只有 rescore 有数据）——忘写必须编译失败。
 pub trait IngestPort: Send + 'static {
     /// 写一条达标岗位，返回 `false` 表示 `job_id` 已存在。
     fn put(&mut self, job: &Job) -> Result<bool, String>;
     /// 把一条被否决的岗位记进敏感库，下次卡片阶段直接跳过。
     fn remember(&mut self, entry: &SensitiveEntry<'_>);
     /// 记一条决策日志（`jd_decisions`），让界面能回答「这个岗位为什么被排除」。
-    ///
-    /// 真不想记也必须显式写空实现，让 code review 看得见这是**做出的决定**，
-    /// 而不是**忘记的接线**。
+    /// 真不想记也必须显式写空实现，让 code review 看得见这是**做出的决定**，而不是**忘记的接线**。
     fn record(&mut self, note: &DecisionNote);
 }
 
 /// 用三个闭包拼出 [`IngestPort`]，避免调用方为每种组合定义结构体。
-///
-/// 三个字段都是必填的：没有 `Default`，没有「少传一个就静默不记」的便利构造。
-/// 曾经有一个 `Ports::new(put, remember)` 省掉 `record`，那正是静默失效的入口。
+/// 三个字段都是必填：没有 `Default`、没有「少传一个就静默不记」的便利构造——曾省掉 `record` 的两参构造正是静默失效的入口。
 pub struct Ports<P, R, D> {
     pub put: P,
     pub remember: R,
@@ -233,9 +209,8 @@ pub struct SidecarSession {
     /// 入库口径（门槛 + 排除词）。**共享可变**：暂停后再「继续抓取」复用同一个
     /// 会话时，用户新设的门槛必须跟着换，否则界面显示 70 分、实际仍按旧门槛入库。
     icfg: Arc<Mutex<IngestConfig>>,
-    /// 「最多 JD 条数」。数的是本次抓取**真正进待投递列表**的条数（用户 m01540），
-    /// 0 = 不限。由 `send(ScrapeStart)` 从命令里抄下来，`consume` 每条入库后比对，
-    /// 到点自己停——sidecar 侧只认候选卡片数，不知道该不该入库。
+    /// 「最多 JD 条数」。数的是本次抓取**真正进待投递列表**的条数，0 = 不限。
+    /// 由 `send(ScrapeStart)` 从命令里抄下来，`consume` 每条入库后比要到点自己停——sidecar 侧只认候选卡片数，不知道该不该入库。
     max_jd: Arc<AtomicU32>,
     /// 上限已触发过。**跨轮共享**：同一会话里再点一次「开始抓取」时，
     /// `send()` 会把它清零，否则第二轮永远到不了上限。
@@ -244,9 +219,7 @@ pub struct SidecarSession {
 
 impl SidecarSession {
     /// 启动 sidecar 并开始消费事件。
-    ///
-    /// `sink` 每次调用只处理一条岗位；`profile` / `cfg` 决定筛选口径。
-    /// `lookup` 用于在打开详情页之前做敏感库预筛（见 [`SensitiveLookup`]）。
+    /// `sink` 每次调用只处理一条岗位；`profile` / `cfg` 决定筛选口径；`lookup` 用于详情页前敏感库预筛（见 [`SensitiveLookup`]）。
     pub fn start(
         scfg: SidecarConfig,
         profile: Profile,
@@ -259,9 +232,7 @@ impl SidecarSession {
             crate::core::sidecar::process::DEFAULT_READY_TIMEOUT,
         )?;
 
-        // 起来≠在抓取。这里硬编码 `running: true` 曾与缺陷 1 同源：只点
-        // 「扫码登录」或「启动浏览器」也会让界面显示「抓取中」。真正切到
-        // 抓取中由 `send(ScrapeStart)` 负责；重启后续跑由 `adopt_progress()`。
+        // 起来≠在抓取：只点「扫码登录」或「启动浏览器」也会到这里；真正切「抓取中」由 send(ScrapeStart) 负责，重启后续跑由 adopt_progress()。
         let progress = Arc::new(Mutex::new(ScrapeProgress::new()));
         let (tx, rx) = mpsc::channel::<SessionUpdate>();
         let stop_requested = Arc::new(AtomicBool::new(false));
@@ -333,15 +304,10 @@ impl SidecarSession {
     }
 
     /// 发命令（`scrape.start` / `scrape.stop` / `login.start` / `session.open`）。
-    ///
-    /// 只有 `scrape.start` 会把进度切成「抓取中」。这条边界是补出来的：
-    /// 早先这里对**所有**命令都置 `running = true`，于是用户只点了一次
-    /// 「扫码登录」（一个岗位都没在抓），界面却显示「抓取中」，还会让
-    /// `stop()` 把 `finished_reason` 写成「用户停止」——诊断信息全是假的。
+    /// 只有 `scrape.start` 会把进度切成「抓取中」：早先对所有命令都置 running=true，用户只点「扫码登录」界面就显示「抓取中」，stop() 还会写出假诊断。
     pub fn send(&self, cmd: &Command) -> Result<String, SidecarError> {
         if let Command::ScrapeStart { max_jd, .. } = cmd {
-            // 「最多 JD 条数」按本次抓取**真正进待投递列表**的条数算（用户 m01540）：
-            // 到点由消费线程的 `maybe_stop_at_cap` 发停止，这里只记下上限。
+            // 「最多 JD 条数」按真正进待投递列表的条数算；到点由消费线程的 maybe_stop_at_cap 发停止，这里只记下上限。
             self.max_jd.store(*max_jd, Ordering::SeqCst);
             self.cap_hit.store(false, Ordering::SeqCst);
             if let Ok(mut p) = self.progress.lock() {
@@ -359,12 +325,7 @@ impl SidecarSession {
     }
 
     /// 发一条**需要回执**的命令并等结果（聊天类）。
-    ///
-    /// 与 [`send`](Self::send) 的区别：抓取是长任务，进度靠事件流推进，不能阻塞
-    /// 在一条回执上；聊天是请求/应答，命令发出去必须等到同一个 id 的回执。
-    ///
-    /// 这里**不碰 `progress`**：聊天不是抓取，把它标记成 running 会让界面上的
-    /// 「抓取中」状态在用户只是打开会话列表时闪现。
+    /// 与 [`send`](Self::send) 的区别：抓取靠事件流推进不能阻塞等回执，聊天必须等到同一 id 的回执；**不碰 progress**——聊天置 running 会让界面在打开会话列表时闪现「抓取中」。
     pub fn request(
         &self,
         cmd: &Command,
@@ -374,21 +335,14 @@ impl SidecarSession {
     }
 
     /// 拿一份可以脱离会话本身使用的句柄克隆。
-    ///
-    /// 命令层需要它来做一件很具体的事：聊天请求可能要等几十秒，如果期间一直
-    /// 占着 `Mutex<Option<SidecarSession>>`，界面上的 `scrape_progress` 轮询
-    /// 会被饿死——表现为「抓取中」的状态数字突然不动了。先克隆句柄、
-    /// 立刻还锁、再在锁外等回执，就不会有这个问题。
+    /// 聊天请求可能等几十秒，若一直占着 `Mutex<Option<SidecarSession>>`，scrape_progress 轮询会被饿死（状态数字突然不动）；先克隆句柄、立刻还锁、锁外等回执。
     pub fn handle_clone(&self) -> SidecarHandle {
         self.handle.clone()
     }
 
     /// 请求停止。
-    ///
-    /// 这里**立刻**把 `running` 置 false：`scrape.stop` 只结束 sidecar 内部的
-    /// 抓取线程，Python 主进程仍在等 stdin，永远不会发 `Exited`。早先的写法
-    /// 只在收到 `Exited` 时清 `running`，实测点「停止」后界面一直停在
-    /// 「抓取中…」。`Exited` 之后到达时会用更精确的原因覆盖这里写的值。
+    /// **立刻**把 running 置 false：`scrape.stop` 只停 sidecar 内部抓取线程，Python 主进程仍在等 stdin 永不发 `Exited`——早先只认 Exited，点「停止」后界面一直停在「抓取中」。
+    /// `Exited` 之后到达时会用更精确的原因覆盖这里写的值。
     pub fn stop(&self) {
         self.stop_requested.store(true, Ordering::SeqCst);
         if let Ok(mut p) = self.progress.lock() {
@@ -428,11 +382,7 @@ impl SidecarSession {
         Arc::clone(&self.progress)
     }
 
-    /// 继承上一次会话的抓取计数。
-    ///
-    /// 崩溃重启后若从零开始计数，界面上刚抓的几十条会「凭空消失」，
-    /// 用户会以为数据丢了。登录状态同理：重启前已登录就不该退回 `unknown`
-    /// ——扫描扫码登录的用户会被这条错误状态逼着重新扫码。
+    /// 继承上一次会话的抓取计数与登录状态：重启后从零计数会让刚抓的几十条「凭空消失」，登录态退回 unknown 会逼已登录用户重新扫码。
     /// 结束原因**不继承**：新进程刚起来，它当然没结束。
     pub fn adopt_progress(&self, prev: &ScrapeProgress) {
         if let Ok(mut p) = self.progress.lock() {
@@ -474,9 +424,7 @@ impl Drop for SidecarSession {
     }
 }
 
-/// 「最多 JD 条数」到点就发 `scrape.stop`。原因只能在这里判：入库与否是
-/// Rust 侧 `handle_job` 的判定结果，sidecar 只有候选卡片，不知道几条真进了待投递列表。
-///
+/// 「最多 JD 条数」到点就发 `scrape.stop`。原因只能在这里判：入库与否是 Rust 侧 `handle_job` 的判定结果，sidecar 只有候选卡片。
 /// 触发一次即锁存（`cap_hit`），否则同一轮里每条入库都会再发一遍停止。
 fn maybe_stop_at_cap(
     progress: &Arc<Mutex<ScrapeProgress>>,
@@ -528,9 +476,8 @@ fn consume(
     cap_hit: Arc<AtomicBool>,
     stop_handle: Option<SidecarHandle>,
 ) {
-    // 用户点「停止」后，抓取线程最多 0.2 s 收尾，之后 sidecar 还会补发
-    // 一两条日志。这里不靠它结束循环——结束只认 Exited，否则崩在半路的
-    // 状态永远不会被报告。stop 只用于把「用户停」写进结束原因。
+    // 用户点「停止」后抓取线程最多 0.2 s 收尾，之后 sidecar 还会补发一两条日志。
+    // 这里不靠它结束循环——结束只认 Exited，否则崩在半路的状态永远不会被报告；stop 只用于把「用户停」写进结束原因。
     let mut user_stopped = false;
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -546,11 +493,7 @@ fn consume(
 
         match ev {
             SidecarEvent::Ready { .. } => {
-                // 这里**不置** `running`。早先的注释假设「spawn 阶段已经消费过
-                // ready，再来一次只可能是重启后的」，但每次 sidecar 启动都会发
-                // `ready`——包括只点「扫码登录」或「启动浏览器」的时候，于是界面
-                // 凭空显示「抓取中」（缺陷 1 的另一半）。重启后要继续显示抓取中，
-                // 由 `adopt_progress()` 负责；首次抓取由 `send()` 负责。
+                // 这里**不置** running：每次 sidecar 启动（含只点「扫码登录」）都会发 ready，早先无条件置 running 曾致界面凭空显示「抓取中」；重启后由 adopt_progress() 负责，首次抓取由 send() 负责。
                 if let Ok(mut p) = progress.lock() {
                     p.finished_reason = None;
                 }
@@ -576,9 +519,7 @@ fn consume(
                 if let Ok(mut p) = progress.lock() {
                     p.last_log = Some(format!("[{level}] {msg}"));
                 }
-                // 日志必须在这里落一次全局环：`SessionUpdate` 只有前端主动
-                // `scrape_drain` 时才被消费，空闲态（登录/聊天）根本不 drain，
-                // 日志页与仪表盘就会永远是空框。
+                // 日志必须在这里落一次全局环：SessionUpdate 只有前端 scrape_drain 时才被消费，空闲态（登录/聊天）不 drain，日志页与仪表盘就会永远是空框。
                 crate::commands_logs::push(&level, &msg);
                 let _ = tx.send(SessionUpdate::Log { level, msg });
             }
@@ -592,9 +533,8 @@ fn consume(
                 let _ = tx.send(SessionUpdate::Login { state, msg });
             }
             SidecarEvent::Event(Event::ScrapeRisk { platform, reason, url }) => {
-                // 风控停止：与 ScrapeFinished 同一个 running 守卫，原因写成可辨识的文案，
-                // 界面据此区分「被风控停」与「正常抓完」。sidecar 随后仍会发 scrape.finished
-                // 收尾，但守卫保证这里先写的风控原因不会被覆盖成「抓取完成」。
+                // 风控停止：与 ScrapeFinished 同一个 running 守卫，原因写成可辨识文案，界面据此区分「被风控停」与「正常抓完」。
+                // sidecar 随后仍会发 scrape.finished 收尾，但守卫保证先写的风控原因不会被覆盖成「抓取完成」。
                 if let Ok(mut p) = progress.lock() {
                     if p.running {
                         p.running = false;
@@ -604,11 +544,8 @@ fn consume(
                 let _ = tx.send(SessionUpdate::Risk { platform, reason, url });
             }
             SidecarEvent::Event(Event::ScrapeFinished { stopped, error, .. }) => {
-                // 自然完成也要清 running，否则界面永停「抓取中」（sidecar 抓完
-                // 仍守在 stdin 上，永远不会发 Exited）。`p.running` 守卫是与 stop()
-                // 的竞态契约：谁先到谁写原因，后到者不覆盖。这里只看帧里的
-                // stopped，不用 user_stopped——后者跨轮次粘滞（stop_requested
-                // 从不复位），会把上一轮的用户停止误记到新一轮的自然完成上。
+                // 自然完成也要清 running：sidecar 抓完仍守在 stdin 上永不发 Exited。p.running 守卫是与 stop() 的竞态契约：谁先到谁写原因，后到者不覆盖。
+                // 只看帧里的 stopped、不用 user_stopped——后者跨轮粘滞（stop_requested 从不复位），会把上一轮的用户停止误记到本轮自然完成上。
                 if let Ok(mut p) = progress.lock() {
                     if p.running {
                         p.running = false;
@@ -651,9 +588,7 @@ fn consume(
 }
 
 /// 处理一条抓取结果：判定 → 入库 → 记账 → 通知。
-///
-/// 单独抽成公开函数，是为了让「达标才写 / 重复不写 / 否决不写」这条链
-/// 能在没有 Python、没有 Tauri 的环境下直接单测。
+/// 单独抽成公开函数：「达标才写 / 重复不写 / 否决不写」这条链能在没有 Python、没有 Tauri 的环境下直接单测。
 pub fn handle_job(
     progress: &Arc<Mutex<ScrapeProgress>>,
     tx: &Sender<SessionUpdate>,
@@ -663,9 +598,7 @@ pub fn handle_job(
     lookup: &mut dyn SensitiveLookup,
     sj: ScrapedJob,
 ) {
-    // 0) 卡片阶段的预筛：命中敏感库 / 卡片重复 / 不依赖 JD 的硬规则
-    //    —— 这一步**发生在详情页之前**，命中就直接结束，省掉 3~6 秒。
-    //
+    // 0) 卡片阶段的预筛：命中敏感库 / 卡片重复 / 不依赖 JD 的硬规则——发生在详情页之前，命中直接结束，省 3~6 秒。
     let pre = prescan(&sj, icfg, |p, c, t| lookup.hit(p, c, t));
     if let Some(pre) = pre {
         let summary = pre.summary();
@@ -675,20 +608,16 @@ pub fn handle_job(
             if is_dup {
                 p.duplicates += 1;
             } else {
-                // 敏感库命中和规则否决都记在 rejected 里：对用户来说
-                // 两者都是「这条我不要」，分开计只会让人困惑
+                // 敏感库命中和规则否决都记在 rejected 里：对用户来说都是「这条我不要」，分开计只会让人困惑
                 p.rejected += 1;
             }
         }
         let verdict = IngestVerdict::Rejected {
-            // 规则标识由 `PreScan` 自己给出：敏感库（`sensitive:*`）与卡片规则
-            // （`prescan:<规则名>`）是两个不同的口径，用户裁决里分开统计。
-            // 曾经这里一律写死 `"prescan"`，决策日志里看不出命中的是哪条规则。
+            // 规则标识由 PreScan 自己给出：敏感库（sensitive:*）与卡片规则（prescan:<规则名>）是两个口径；曾一律写死 "prescan"，日志看不出具体规则。
             rule: pre.rule_ident(),
             reason: summary.clone(),
         };
-        // 卡在预筛的岗位同样要留决策记录：用户点「排除」筛选时，命中的
-        // 大多是这条路径（敏感库 / 卡片规则），不记就等于筛选档恒空。
+        // 卡在预筛的岗位同样要留决策记录：用户点「排除」筛选时命中的大多是这条路径，不记就等于筛选档恒空。
         // 重复命中不记——那是「已经有的岗位」，不是一次排除决策。
         if !is_dup {
             sink.record(&decision_note(&sj, &verdict));
@@ -697,7 +626,32 @@ pub fn handle_job(
         return;
     }
 
-    let verdict = prepare(&sj, profile, icfg);
+    let mut verdict = prepare(&sj, profile, icfg);
+
+    // 大模型判定：只对规则分 ≥ 门槛（已 Accepted）的岗位调用；模型分 ≥ 门槛 → 采用模型分入库，< 门槛 → 改判 llm 否决走敏感库；模型失败 → 回退规则分。
+    if icfg.use_llm {
+        if let (IngestVerdict::Accepted(detail), Some(client)) = (&mut verdict, icfg.llm.as_deref()) {
+            match score_with_llm(client, &detail.job, profile, "") {
+                Ok(llm_score) => {
+                    if llm_score.score < icfg.min_score {
+                        verdict = IngestVerdict::Rejected {
+                            rule: "llm".to_string(),
+                            reason: format!("大模型低分（{} 分）：{}", llm_score.score, llm_score.reason),
+                        };
+                    } else {
+                        detail.job.match_score = Some(llm_score.score);
+                        detail.job.score_source = Some(ScoreSource::Llm.as_str().to_string());
+                        detail.job.score_reason = Some(llm_score.reason.clone());
+                        detail.score = llm_score.score;
+                        detail.reason = llm_score.reason;
+                    }
+                }
+                // 模型失败：保留规则分入库（回退）
+                Err(_) => {}
+            }
+        }
+    }
+
     let mut summary = verdict.summary();
     // 记账分支：0=入库 1=重复 2=门槛 3=规则否决 4=写库失败
     let mut bucket = match &verdict {
@@ -717,16 +671,14 @@ pub fn handle_job(
                 summary = format!("{summary}（已存在，跳过）");
             }
             Err(e) => {
-                // 写库失败既不算入库也不算被筛掉，单独记在 last_log 里，
-                // 否则用户会以为「抓到了 10 条却一条没进」
+                // 写库失败既不算入库也不算被筛掉，单独记在 last_log 里，否则用户会以为「抓到了 10 条却一条没进」
                 bucket = 4;
                 summary = format!("入库失败：{e}");
             }
         }
     }
 
-    // 被规则否决的岗位记进敏感库：下次抓取在卡片阶段就能跳过，
-    // 不必再花 3~6 秒开详情页。重复（bucket=1）与写库失败不记。
+    // 被规则否决的岗位记进敏感库：下次抓取在卡片阶段就能跳过，不必再花 3~6 秒开详情页；重复（bucket=1）与写库失败不记。
     // 落库由 sink 的 add_sensitive 完成——session 层不碰数据库。
     if bucket == 3 {
         if let IngestVerdict::Rejected { rule, reason } = &verdict {
@@ -742,9 +694,7 @@ pub fn handle_job(
                 job_url: sj.job_url.as_deref(),
             };
             sink.remember(&entry);
-            // 同一次规则否决既进敏感库（下次卡片阶段直接跳过），
-            // 也进决策日志（用户回看「为什么这个岗位被排除」）。
-            // 两处受众不同，不能只写一处。
+            // 同一次规则否决既进敏感库（下次卡片阶段跳过）也进决策日志（用户回看「为什么被排除」）——两处受众不同，不能只写一处。
             sink.record(&decision_note(&sj, &verdict));
         }
     }
@@ -769,8 +719,7 @@ pub fn handle_job(
         }
     }
 
-    // 决策日志：入库（0）与门槛不足（2）都在这里记；规则否决（3）在上面
-    // `remember` 分支已经记过，重复（1）与写库失败（4）不是决策，不记。
+    // 决策日志：入库（0）与门槛不足（2）在这里记；规则否决（3）上面 remember 分支已记，重复（1）与写库失败（4）不是决策不记。
     // 放在记账之后：即便界面刷新慢一拍，统计与日志也不会互相矛盾。
     match bucket {
         0 | 2 => sink.record(&decision_note(&sj, &verdict)),
@@ -843,8 +792,7 @@ mod tests {
 
     #[test]
     fn duplicate_is_counted_separately_from_inserted() {
-        // insert_job 返回 false = job_id 已存在；此时不能计入 inserted，
-        // 否则界面会显示「入库 10 条」而数据库一条没多
+        // insert_job 返回 false = job_id 已存在；不能计入 inserted，否则界面显示「入库 10 条」而数据库一条没多
         let mut sink = Ports::new(
             |_job: &Job| Ok(false),
             |_: &SensitiveEntry<'_>| {},
@@ -955,10 +903,7 @@ mod tests {
     }
 
     /// `ready` 事件不把状态切成「抓取中」。
-    ///
-    /// 起因是一次真实回归：用户只点了「扫码登录」，一个岗位都没在抓，界面却
-    /// 显示「抓取中」（缺陷 1）。`ready` 每次 sidecar 启动都会发，早先的写法
-    /// 在这里无条件置 `running`，靠 `consume` 的循环直接喂事件把这条钉死。
+    /// 真实回归：用户只点「扫码登录」界面却显示「抓取中」；`ready` 每次 sidecar 启动都发，早先无条件置 running，靠 consume 循环直接喂事件把这条钉死。
     #[test]
     fn ready_event_does_not_mark_running() {
         let progress = Arc::new(Mutex::new(ScrapeProgress::new()));
@@ -991,8 +936,7 @@ mod tests {
     }
 
     /// `login.state` 事件必须把 platform 连同 state 一起记进 progress：
-    /// lib.rs 的 login-state watcher 按 (platform, state) 去重广播，
-    /// 丢了 platform 就分不清是哪个平台的登录态（契约字段会恒为空）。
+    /// lib.rs 的 login-state watcher 按 (platform, state) 去重广播，丢了 platform 就分不清是哪个平台的登录态（契约字段恒为空）。
     #[test]
     fn login_event_records_platform_and_state() {
         let progress = Arc::new(Mutex::new(ScrapeProgress::new()));
@@ -1108,10 +1052,7 @@ mod tests {
     }
 
     // ---- 决策日志写入链 ----
-    //
-    // 这一组是本轮的核心验收：此前 `jd_decisions` 在生产路径上**只有** `rescore`
-    // 一种 kind 有数据，`reject` / `accept` 恒空，界面上「为什么这个岗位被排除」
-    // 无从回答。下面几条分别钉住入库、规则否决、门槛不足、重复四种结论。
+    // 此前 jd_decisions 生产路径上只有 rescore 一种 kind 有数据，reject/accept 恒空；下面几条分别钉住入库、规则否决、门槛不足、重复四种结论。
 
     /// 入库 → 一条 `accept`，带入库分与公司/岗位。
     #[test]
@@ -1192,9 +1133,7 @@ mod tests {
     }
 
     /// 卡片阶段被硬规则否决 → 决策日志里要能看出**具体是哪条卡片规则**。
-    ///
-    /// 回归：这里原先一律写死 `rule = "prescan"`，决策日志只说得清「被预筛拒了」，
-    /// 说不清被哪条规则拒了——用户问「为什么这个岗位被排除」仍然答不上来。
+    /// 回归：原先一律写死 rule="prescan"，只说得清「被预筛拒了」——用户问「为什么这个岗位被排除」仍然答不上来。
     #[test]
     fn prescan_rule_records_the_concrete_card_rule() {
         let notes = Arc::new(Mutex::new(Vec::<DecisionNote>::new()));
@@ -1230,8 +1169,7 @@ mod tests {
         assert_eq!(notes.len(), 1, "卡片规则否决也要留决策记录");
         let n = &notes[0];
         assert_eq!(n.decision, "reject", "规则否决是排除，不是 skip");
-        // 稳定标识只到「预筛」这一档（要落库、要能稳定匹配）；
-        // 具体哪条卡片规则必须能在 reason 里读到。
+        // 稳定标识只到「预筛」这一档（要落库、要能稳定匹配）；具体哪条卡片规则必须能在 reason 里读到。
         assert_eq!(n.rule, "prescan", "{}", n.reason);
         assert!(
             n.reason.starts_with("prescan:salary_ceiling："),
@@ -1351,9 +1289,7 @@ mod tests {
     }
 
     // ---- scrape.finished：自然完成清 running ----
-    //
-    // 缺陷现场：sidecar 抓完只 log「抓取结束」，仍守在 stdin 上不发 Exited，
-    // Rust 侧 running 永远 true，界面永停「抓取中」直到用户手动停止。
+    // 缺陷现场：sidecar 抓完只 log「抓取结束」仍守在 stdin 上不发 Exited，Rust 侧 running 永远 true，界面永停「抓取中」直到手动停止。
 
     /// 「最多 JD 条数」只在**真正进待投递列表**的条数达到上限时停（用户 m01540）：
     /// 重复、低于门槛、被规则否决、写库失败都不算，`inserted` 天然就是这个口径。
