@@ -1,10 +1,7 @@
 /**
  * 载荷形状契约（C2）：63 条命令「包 args / 平铺 / 无参」逐条钉死。
- *
- * 用一个只记录调用的假 `window.__TAURI_INTERNALS__`（**只在测试里存在**，
- * `src/` 里没有任何假桩），断言真正发出去的 `(cmd, payload)`。
- * 这些错形状在类型检查里全绿、只在真 WebView 里报缺 key 或静默丢参数，
- * 所以必须靠这张表守住。
+ * 用只记录调用的假 `window.__TAURI_INTERNALS__`（只在测试里存在，src/ 无假桩）断言真正发出去的
+ * `(cmd, payload)`——这些错形状类型检查全绿、只在真 WebView 里报缺 key 或静默丢参数。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -124,11 +121,9 @@ afterEach(() => {
 });
 
 /**
- * 反查：`src/api/commands/*.ts` 里出现的命令名必须与 `generate_handler!` 逐条对齐。
- *
- * 这是 C1 的静态守卫。`invokeArgs('...')` 的第一个实参如果拼错，类型检查、
- * 单测、构建**全绿**，只有真机点下去才报 `command not found`。
- * 直接读源文件做文本扫描，不做 AST：63 条命令名都在同一行。
+ * 反查：`src/api/commands/*.ts` 里出现的命令名必须与 `generate_handler!` 逐条对齐（C1 静态守卫）。
+ * 实参拼错时类型检查 / 单测 / 构建全绿，只有真机点下去才报 `command not found`；直接读源文件
+ * 做文本扫描不做 AST：63 条命令名都在同一行。
  */
 describe('命令名覆盖：与 generate_handler! 逐条对齐（C1）', () => {
   it('63 条命令恰好覆盖一次，不多不少', () => {
@@ -287,9 +282,23 @@ describe('commands_db · 无参一类', () => {
 describe('commands_scrape', () => {
   it('scrape_start 必须包 args（Leptos 版平铺是错的）', async () => {
     await scrape.scrapeStart({ platform: 'boss', keywords: ['Java', 'Go'], maxJd: 30, minScore: 70 });
+    // 「按求职期望搜索」**恒发显式布尔**：调用方没传也发 false，不发 undefined。
+    // 大模型开关已移除：打分通道由配置页 score_mode 决定。
     expect(last()).toEqual({
       cmd: 'scrape_start',
-      payload: { args: { platform: 'boss', keywords: ['Java', 'Go'], maxJd: 30, minScore: 70 } },
+      payload: {
+        args: { platform: 'boss', keywords: ['Java', 'Go'], maxJd: 30, minScore: 70, useExpectations: false },
+      },
+    });
+    calls = [];
+    await scrape.scrapeStart({
+      platform: 'boss', keywords: ['Java'], maxJd: 30, minScore: 70, useExpectations: true,
+    });
+    expect(last()).toEqual({
+      cmd: 'scrape_start',
+      payload: {
+        args: { platform: 'boss', keywords: ['Java'], maxJd: 30, minScore: 70, useExpectations: true },
+      },
     });
   });
 
@@ -386,15 +395,17 @@ describe('commands_chat', () => {
     expect(last()).toEqual({
       cmd: 'job_import',
       payload: {
-        jobId: 'enc1',
-        title: 'Java开发工程师',
-        company: '中安瑞智',
-        salary: '12-24K',
-        location: '深圳',
-        experience: '3-5年',
-        degree: '本科',
-        jobUrl: 'https://www.zhipin.com/job_detail/enc1.html',
-        jd: '负责后端',
+        args: {
+          jobId: 'enc1',
+          title: 'Java开发工程师',
+          company: '中安瑞智',
+          salary: '12-24K',
+          location: '深圳',
+          experience: '3-5年',
+          degree: '本科',
+          jobUrl: 'https://www.zhipin.com/job_detail/enc1.html',
+          jd: '负责后端',
+        },
       },
     });
   });

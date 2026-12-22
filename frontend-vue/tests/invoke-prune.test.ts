@@ -1,9 +1,7 @@
 /**
  * `api/invoke.ts` 的 `prune`：`undefined` 与 `null` 的语义分界（ARCH-003 §5.2）。
- *
- * 这是全项目最容易静默失效的一处：命令层的 `Option<T>` 字段大多没有
- * `#[serde(default)]`，显式 `null` 会被判成「缺 key」，而 `prune` 恰好
- * **保留 `null`**。两者混掉，只有到真实 WebView 里才会炸。
+ * 全项目最容易静默失效的一处：命令层 `Option<T>` 字段大多没有 `#[serde(default)]`，
+ * 显式 `null` 会被判成「缺 key」，而 `prune` 恰好**保留 `null`**。两者混掉，只有真机才会炸。
  */
 import { describe, expect, it } from 'vitest';
 

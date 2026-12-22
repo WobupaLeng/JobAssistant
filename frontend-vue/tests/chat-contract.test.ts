@@ -166,9 +166,9 @@ describe('testid 契约（SPEC §4.1 / §4.2 / §4.3）', () => {
     'chat-detach-state-announce',
     'chat-detach-compose',
     'chat-detach-compose-input',
-    // 用户 m01148：发送按钮正上方的「AI 生成」
+    // 发送按钮正上方的「AI 生成」
     'chat-detach-ai-btn',
-    // 消息流末尾的灰色说明条（用户 m01273：「已是最新消息」不是错误）
+    // 消息流末尾的灰色说明条（「已是最新消息」不是错误）
     'chat-detach-hint',
     'chat-detach-send-btn',
     'chat-detach-empty',
@@ -311,9 +311,8 @@ describe('CSS 契约（C6 同族）', () => {
   it('宽度过渡用 flex-basis，不用 translateX（A15：computed position 必须是 static）', () => {
     expect(css).toContain('flex-basis: var(--detach-w)');
     // 注释里会写到这两个词（解释为什么禁用），所以排除注释行后再断言。
-    // 收起按钮的双 chevron 曾按用户 m04611 用 translateX(-40px) 悬浮，
-    // 用户 m01669 判为遮挡 Boss 列表，已改为在列缝内就地 scaleX 生长 ——
-    // 至此全文（含 chevron）不再有任何 translateX，例外豁免随之删除。
+    // 收起按钮的双 chevron 曾用 translateX(-40px) 悬浮，被判遮挡 Boss 列表后改为列缝内
+    // 就地 scaleX 生长——至此全文（含 chevron）不再有任何 translateX，例外豁免随之删除。
     const rules = css
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\.chat-detach-chevrons[^{}]*\{[^{}]*\}/g, '');
@@ -336,7 +335,7 @@ describe('CSS 契约（C6 同族）', () => {
   it('M3 入场动效：rail-error 带 rail-in、气泡 bubble-in 只挂在 is-entering 上（原型 L1179/L1196）', () => {
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
     expect(rules).toMatch(/\.rail-error\s*\{[^}]*animation:\s*rail-in\s+var\(--dur\)\s+var\(--ease-out\)/);
-    // 气泡本身不得常驻动画：远程数据每次替换都会让整列重播（用户报「点 Boss 卡一秒」）。
+    // 气泡本身不得常驻动画：远程数据每次替换都会让整列重播。
     expect(rules).not.toMatch(/\.chat-detach-chat \.bubble\s*\{[^}]*animation:/);
     expect(rules).toMatch(
       /\.chat-detach-chat\.is-entering \.bubble\s*\{[^}]*animation:\s*bubble-in\s+var\(--dur\)\s+var\(--ease-out\)/,

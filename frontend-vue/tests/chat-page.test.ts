@@ -120,7 +120,7 @@ function messagesSeed(): unknown[] {
 
 function friendsSeed(): Friend[] {
   // 每行都带岗位 id：真实后端在 `chat_friends` 里从 `job_queue` 补上它，
-  // 会话 uid 失效时靠它重新点「立即沟通」（用户 m02802）。
+  // 会话 uid 失效时靠它重新点「立即沟通」。
   return friendsOverride ?? [friend('u1', { job_id: 'job-u1' }), friend('u2', { job_id: 'job-u2' })];
 }
 
@@ -541,8 +541,8 @@ describe('唯一输入框', () => {
 
 describe('空态与错误态', () => {
   /**
-   * 用户 m02802 拍板的口径：会话 uid 在 Boss 上不存在时，**按岗位重新建会话**
-   * （`chat_open` 走「立即沟通」），不再去 `chat_friends` 里找一遍。
+   * 会话 uid 在 Boss 上不存在时，**按岗位重新建会话**（`chat_open` 走「立即沟通」），
+   * 不再去 `chat_friends` 里找一遍。
    */
   it('点开的会话在 Boss 上找不到 ⇒ 按岗位重建会话（chat_open）并重新拉消息', async () => {
     let opened = 0;

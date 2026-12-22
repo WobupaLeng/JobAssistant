@@ -70,10 +70,6 @@ onBeforeUpdate(() => {
   requestAnimationFrame(() => el.classList.remove('is-entering'));
 });
 
-/* `peerName` / `subText` 随 `chat-head` 整行一起移除：这条头行已不再渲染，
-   留在脚本里的计算属性只会变成没人读的死代码。Boss 列表用
-   `chat-model.friendName` / `friendLine` 取名与副行。 */
-
 function bubbleClass(sender: string): string {
   const slug: SenderSlug | string = senderSlug(sender);
   return `bubble-row is-${slug}`;
@@ -105,11 +101,6 @@ function greetChip(greet: GreetReply): string {
     </div>
 
     <template v-else>
-      <!-- 对话头整行已移除：HR 名与「生成打招呼 / 选简历」原本挤在
-           这一条里，公司/岗位字段一缺就只剩两个按钮悬在中间。名字已在展开态的
-           左上标题行（`.chat-detach-head`）显示，两个按钮下沉到 Boss 列表的
-           每一行（`FriendList.vue`），那里才有「对谁打招呼、给谁发简历」的上下文。 -->
-
       <div class="rail-body-slot" data-testid="chat-detach-slot">
         <!-- 顶部提示条（发送失败 / 未登录 / 未连接等）：由页面经 notices 插槽提供，贴在消息流最上方。 -->
         <slot name="notices" />

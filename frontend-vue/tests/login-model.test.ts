@@ -1,10 +1,7 @@
 /**
- * `src/lib_ui/login-model.ts` 的纯函数契约。
- *
- * 三块：
- * 1. `mergeLoginState` —— 事件是旁路推送，**未知态不许覆盖已知态**（本轮最关键的一条）；
- * 2. 徽标 —— 口径必须与 `platform-model.loginDot` 完全一致，只多一个 title；
- * 3. 「保存登录 / 退出」按钮派生 + `resolve-scan-flag` 的显隐。
+ * `src/lib_ui/login-model.ts` 的纯函数契约，三块：`mergeLoginState`（事件旁路推送，
+ * **未知态不许覆盖已知态**——最关键的一条）；徽标口径与 `platform-model.loginDot` 完全一致
+ * 只多一个 title；「保存登录 / 退出」按钮派生 + `resolve-scan-flag` 的显隐。
  */
 import { describe, expect, it } from 'vitest';
 

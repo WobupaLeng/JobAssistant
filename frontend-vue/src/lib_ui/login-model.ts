@@ -7,7 +7,7 @@ import { loginDot, loginDotClass, loginDotLabel, type LoginDot } from './platfor
 import type { LoginStatePayload } from '../api/events';
 import type { LoginStatus } from '../api/types';
 
-/** 后端 state 全集的字面量（`lib.rs:463-500` 的 `login_snapshot` / `login_emit_decision`）。 */
+/** 后端 state 全集的字面量（与后端 login_snapshot 同源）。 */
 export const LOGIN_STATES = ['waiting', 'logged_in', 'closed', 'error', 'no_login'] as const;
 
 /** 已登录 —— 可以让用户「退出登录」。 */

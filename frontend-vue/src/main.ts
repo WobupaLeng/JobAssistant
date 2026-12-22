@@ -14,14 +14,13 @@ import './app.css';
 import App from './App.vue';
 
 const theme = bootstrapTheme();
-// M1：启动即应用已存调色板与文字大小（与 DashboardPage 的运行时应用一致）。
+// 启动即应用已存调色板与文字大小（与 DashboardPage 的运行时应用一致）。
 applyPalette(readPalette(), theme);
 applyFontScale(readFontScale());
 
 // 卡片高光随指针移动（事件委托，组件无需改造）。两层渐变永不互换：常驻对角弧在
-// `.card::after`，指针光斑在 `.is-lit::before`（写 --hl-x / --hl-y）。进卡 / 离卡两段补间
-// 同 220ms 但动不同属性（弧动 opacity、光斑动 --hl-fade），写同一个会互相顶掉。状态自己
-// 记账，不读伪元素的 computed opacity——Chromium 不返回补间中的值。
+// .card::after，指针光斑在 .is-lit::before；进卡/离卡两段补间同 220ms 但动不同属性
+// （弧动 opacity、光斑动 --hl-fade），写同一个会互相顶掉。状态自己记账，不读伪元素补间值。
 const HL_SURFACES = '.card, .hl-surface, .sensitive-card';
 /** 进卡 / 离卡补间的恢复时长（毫秒）。 */
 const HL_RESTORE_MS = 220;
@@ -143,16 +142,14 @@ document.addEventListener('pointerout', (ev) => {
 });
 
 /**
- * 窗口标题带：只有窗口最上方 20px 能拖窗口 / 双击最大化，页面其余空白处不拖。
- * `data-tauri-drag-region` 只认被点到的那一个元素、不冒泡，所以由 `lib_ui/drag-allow`
+ * 窗口标题带：只有窗口最上方 20px 能拖窗口 / 双击最大化，由 lib_ui/drag-allow
  * 按按下坐标补属性。细节见该文件，这里只挂上。
  */
 installDragAllow(document);
 
 /**
  * 窗口落定过渡：resize 期间不给尺寸补间（会让内容滞后），只在停下 140ms 后给
- * `.app-shell` 挂一次性的 200ms 淡入（`styles/motion.css` 的 shell-settle）。
- * 时长须与 shell-settle 一致。
+ * .app-shell 挂一次性的 200ms 淡入（styles/motion.css 的 shell-settle）。时长须一致。
  */
 const RESIZE_IDLE_MS = 140;
 let resizeTimer = 0;

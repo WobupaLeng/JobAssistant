@@ -217,7 +217,7 @@ describe('会话列表', () => {
 
   it('副行回退链：最近消息 →（暂无消息）；只有本机占位会话才显示岗位名', () => {
     expect(friendLine(friend({ last_msg: '在吗' }))).toBe('在吗');
-    // 真实会话没消息就照实说：以前退到岗位名，看着像「消息内容是这个岗位」（用户 m00720）。
+    // 真实会话没消息就照实说：以前退到岗位名，看着像「消息内容是这个岗位」。
     expect(friendLine(friend({ last_msg: '', title: '后端工程师' }))).toBe('（暂无消息）');
     expect(friendLine(friend({ last_msg: '  ', title: ' ' }))).toBe('（暂无消息）');
     expect(
@@ -330,8 +330,8 @@ describe('线程渲染规则', () => {
     expect(msgTestId(msg({ msg_id: '  ' }))).toBeNull();
   });
 
-  /* 用户报「点 Boss 看对话消息会卡住」的三条根因（2026-11-25）：
-     远程结果整体替换、乐观气泡 key 落下标、入场动画随重建重播。这里锁住前两条的模型层。 */
+  /* 「点 Boss 看对话消息会卡住」的三条根因：远程结果整体替换、乐观气泡 key 落下标、
+     入场动画随重建重播。这里锁住前两条的模型层。 */
   it('乐观气泡的 local_id 稳定：同一批数组重新 map 也不换 id', () => {
     const first = seedLocalMsgIds([msg({ msg_id: '' })], []);
     const id = first[0]!.local_id;
@@ -424,9 +424,8 @@ describe('线程渲染规则', () => {
   });
 
   it('本地新建的会话：远程列表还没收录时，刷新一次不许把它删掉', () => {
-    // 实库证据（用户 m00145）：`chat_open` 返回的是 Boss 聊天页地址里的**加密 uid**
-    // （如 `c83b66ecd36a48070X1-3ti-FFBZ`），而 `getGeekFriendList` 给的是**数字 uid**
-    // （如 `694553429`）。两个 id 空间不重叠，按 uid 匹配永远匹配不上——只靠 uid 合并，
+    // `chat_open` 返回的是 Boss 聊天页地址里的**加密 uid**，而 `getGeekFriendList` 给的是
+    // **数字 uid**，两个 id 空间不重叠，按 uid 匹配永远匹配不上——只靠 uid 合并，
     // 这条刚建好的会话就会被下一次刷新整条吃掉，界面回空态。
     const local = friend({
       uid: 'c83b66ecd36a48070X1-3ti-FFBZ',
@@ -538,9 +537,8 @@ describe('打招呼链路（SPEC §16.5 裁决 T）', () => {
   });
 
   /**
-   * Boss 真实会话的 uid 常常以 `g` 开头（加密 uid）。曾经只判前缀 `'g'`，
-   * 于是库里的真实会话整批被误判成占位：发不出消息，缓存里的行还被当草稿读回来
-   * （用户 2026-11-25「没有读本地数据」）。
+   * Boss 真实会话的 uid 常常以 `g` 开头（加密 uid），不能只按前缀判占位——
+   * 曾整批误判成占位：发不出消息，缓存里的行还被当草稿读回来。
    */
   it('以 g 开头的真实会话不算占位（uid 前缀不唯一）', () => {
     const real = friend({ uid: 'g4f2a9c', name: '李女士', company: '星瀚科技', last_time: '' });

@@ -1,10 +1,6 @@
 /**
- * QA 回归（缺陷 #5 低）：源码注释里的溯源坐标与选项常量文案。
- *
- * 历史缺陷：
- * - `lib_ui/options.ts` 注释把常量表真源指到 `docs/ui/UI-SPEC-web-align.md`，
- *   该文件**不存在**（真源是冻结原型 + 本仓库的选项表）；
- * - 平台名写「前程无忧」，原型写的是「51job」——按名字找到的元素会落空。
+ * QA 回归（缺陷 #5 低）：源码注释里的溯源坐标与选项常量文案。历史缺陷：常量表真源被指到
+ * 不存在的 `docs/ui/UI-SPEC-web-align.md`；平台名写「前程无忧」而原型是「51job」——按名字找元素会落空。
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

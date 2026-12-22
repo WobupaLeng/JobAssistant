@@ -1,15 +1,8 @@
 // @vitest-environment jsdom
 /**
- * 外壳结构契约（二级导航撤除后，ADR-004 / SPEC-001 决策 7 与 13）。
- *
- * 整页由 `App.vue` 分发，`DashboardPage` 依赖 Tauri invoke（jsdom 里没有），
- * 所以这里挂载 `AppShell` 来钉顶栏与骨架，而不是硬渲染整页。
- *
- * 守住的三条：
- * 1. **`page-*` 锚点全站命中 0**（SPEC-001 AC9）：外壳与页面都不再挂页锚点，
- *    概览容器改用原型的 `shell-dashboard`，两个浮层窗用各自的 `config-panel` / `decisions-panel`；
- * 2. **没有页签行**：顶栏一行到底，`nav-*` 锚点与 `.nav-tabs` 全部退役；
- * 3. **`theme-toggle` 全站恰好一处**，住在概览的 `.tb-tail`（TopbarTail）里，外壳不再自带一颗。
+ * 外壳结构契约（二级导航撤除后，ADR-004 / SPEC-001 决策 7 与 13）：整页由 `App.vue` 分发、
+ * `DashboardPage` 依赖 Tauri invoke，所以挂载 `AppShell` 钉顶栏与骨架。守住三条：
+ * `page-*` 锚点全站命中 0（SPEC-001 AC9）、没有页签行（`nav-*`/`.nav-tabs` 退役）、`theme-toggle` 恰好一处。
  */
 import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';

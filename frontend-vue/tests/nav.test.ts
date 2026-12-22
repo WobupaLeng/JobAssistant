@@ -1,12 +1,7 @@
 /**
- * `lib_ui/nav.ts`：层副作用规则（ARCH-003 §5.6 的那条不变量）。
- *
- * 概览层**恒为** `false`：它自己按 5 秒轮询页签条数，再叠一层「进入即重拉」
- * 会让每次切层都打两条重复请求。这条规则写错不会报错，只会静默多一倍请求。
- *
- * **二级导航已撤除**（[`ADR-004`](../docs/adr/ADR-004-legacy-chat-orchestration.md) +
- * legacy-baseline §9 Q-1 + 原型 L1413「用户裁决 5」）：`chat` 不再是层标识，
- * `nav-<slug>` 页签锚点随之退役，`page-<slug>` 只剩概览与两个浮层窗。
+ * `lib_ui/nav.ts`：层副作用规则（ARCH-003 §5.6 的那条不变量）——概览层**恒为** `false`：
+ * 它自己按 5 秒轮询页签条数，再叠一层「进入即重拉」会静默多一倍请求。二级导航已撤除
+ * （ADR-004 + legacy-baseline §9 Q-1 + 原型 L1413）：`chat` 不再是层标识，`nav-<slug>` 退役。
  */
 import { describe, expect, it } from 'vitest';
 

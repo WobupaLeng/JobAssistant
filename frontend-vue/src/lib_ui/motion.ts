@@ -1,7 +1,7 @@
 /**
- * 一次性动画的触发助手（纯 DOM，不含框架逻辑）。`animation` 播完元素停在终态，同一份类名
- * 再挂上去不会重播，所以由 JS 在挂载后打一个 `*-play` 类；曲线与时长归样式表，这里只加类，
- * 好让 `prefers-reduced-motion` 在 CSS 侧统一降级。类名不能写进模板的静态 `class`。
+ * 一次性动画的触发助手（纯 DOM）。animation 播完停在终态，同一类名再挂不会重播，所以由 JS
+ * 在挂载后打 *-play 类；曲线与时长归样式表（prefers-reduced-motion 在 CSS 侧统一降级）。
+ * 类名不能写进模板的静态 class。
  */
 
 /**

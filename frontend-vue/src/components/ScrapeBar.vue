@@ -86,8 +86,8 @@ function onMain(): void {
         停止抓取
       </button>
       <label class="scrape-limit">
-        <!-- 口径（用户 m01540）：数的是本次抓取**真正进待投递列表**的条数，
-             重复 / 低于门槛 / 被规则否决的都不算，所以文案不说「抓几条」 -->
+        <!-- 口径：数的是本次抓取**真正进待投递列表**的条数，重复 / 低于门槛 /
+             被规则否决的都不算，所以文案不说「抓几条」 -->
         <span
           class="scrape-limit-label"
           title="本次抓取真正入库（进待投递列表）的条数上限；重复、低于门槛、被排除的都不算"
@@ -116,9 +116,8 @@ function onMain(): void {
           @change="onMinScore"
         />
       </label>
-      <!-- 条件筛选的常驻入口：工具栏上必须有，不能只靠列表空态。
-           抽屉本身挂在 `DashboardPage` 的 `.job-fill` 里，这里只管开关。 -->
-      <!-- 常驻入口。用 .btn（不是 .btn-ghost）：幽灵态在抓取条底色上完全透明，
+      <!-- 条件筛选的常驻入口：工具栏上必须有，不能只靠列表空态；抽屉本体在父级，
+           这里只管开关。用 .btn（不是 .btn-ghost）：幽灵态在抓取条底色上完全透明，
            只剩一行小字，用户会当成「按钮没了」。打开时切到 is-on 显示激活态。 -->
       <button
         class="btn btn-sm scrape-filter-btn"

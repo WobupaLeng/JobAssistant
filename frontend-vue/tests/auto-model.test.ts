@@ -1,7 +1,6 @@
 /**
  * 自动投递条的三态 / 文案 / 动作分支（Leptos `features/auto/state.rs` 的等价语义）。
- *
- * 这里只测纯逻辑：相位推导、按钮文案与样式、`should_send` 判据、倒计时取整、
+ * 只测纯逻辑：相位推导、按钮文案与样式、`should_send` 判据、倒计时取整、
  * 状态细节行必须含「已发 N 条」、以及四个按钮分支。
  */
 import { describe, expect, it } from 'vitest';

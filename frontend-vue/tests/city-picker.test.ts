@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
 /**
  * 城市选择器：状态机（纯逻辑）+ 组件（DOM）。
- *
- * 文件级切 jsdom 而不是改全局 `environment`：本仓库其余用例都是纯函数，
- * 在 node 环境跑得快，只有本文件需要 `document`。漏写这一行会报
- * `document is not defined`。
+ * 文件级切 jsdom 而不是改全局 `environment`：其余用例都是纯函数跑 node，只有本文件需要 `document`。
  */
 import { describe, expect, it } from 'vitest';
 import { mount } from '@vue/test-utils';
@@ -26,14 +23,9 @@ import {
 const tid = (id: string) => `[data-testid="${id}"]`;
 
 /**
- * 面板查询走 `document.body`，不走 wrapper。
- *
- * 面板是 `<Teleport to="body">` + `position: fixed`（`CityPicker.vue:229`）：
- * 它为了躲开筛选抽屉这个滚动容器（`overflow-y: auto` 会裁掉绝对定位浮层，
- * 且抽屉的 `backdrop-filter` 会新建包含块）被搬出了组件子树。
- * Teleport 之后 wrapper 的 `find/get/findAll` 只在组件自己那棵树里找，
- * 面板元素一个都看不见——判据变成 `document.body`。
- * 触发按钮仍在原地（`scrape-filter-city` 是面板外的 `<button>`），继续用 wrapper。
+ * 面板查询走 `document.body`，不走 wrapper：面板是 `<Teleport to="body">` + `position: fixed`
+ * （躲开筛选抽屉的滚动容器裁切），Teleport 后 wrapper 的 find 只在组件自己那棵树里找。
+ * 触发按钮仍在原地（面板外的 `<button>`），继续用 wrapper。
  */
 const panel = () => document.body.querySelector(tid('city-picker-panel'));
 const panelAll = (prefix: string) =>
@@ -61,11 +53,8 @@ async function typeInPanel(id: string, value: string): Promise<void> {
 }
 
 /**
- * 挂载并把容器挂到 `document.body` 下面。
- *
- * **必须 attachTo**：不挂载时 `w.get(...)` 的元素不在文档里，
- * `element.focus()` 不生效、`document.activeElement` 恒为 `<body>`，
- * 「自动聚焦搜索框」「Esc 回焦触发按钮」两条断言会假红。
+ * **必须 attachTo**：不挂载时 `w.get(...)` 的元素不在文档里，`element.focus()` 不生效、
+ * `document.activeElement` 恒为 `<body>`，「自动聚焦搜索框」「Esc 回焦触发按钮」两条断言会假红。
  */
 function mountPicker(value = CITY_DEFAULT) {
   return mount(CityPicker, { props: { modelValue: value }, attachTo: document.body });

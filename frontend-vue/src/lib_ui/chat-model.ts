@@ -1,7 +1,6 @@
 /**
- * 聊天的纯逻辑层（无 IO、无 DOM）：状态机、宽度公式、合并、气泡分型、文案。收起态右栏常驻、
- * 对话框带 `hidden`；展开态右栏让位，对话框内含「左列表段 + 右聊天区」；收起保留
- * `activeFriend`，再点同一位可重开。
+ * 聊天的纯逻辑层（无 IO、无 DOM）：状态机、宽度公式、合并、气泡分型、文案。
+ * 收起态右栏常驻、对话框带 hidden；展开态右栏让位；收起保留 activeFriend，再点同一位可重开。
  */
 import type { Friend, ChatMessage } from '../api/types';
 import { computeRailWidth } from './canvas';
@@ -13,7 +12,7 @@ export const DETACH_MIN_W = 600;
 export const DETACH_VW = 0.5;
 /** 上限 80vw，防大屏过宽。 */
 export const DETACH_MAX_VW = 0.8;
-/** 右栏基线宽：≥1280 为 300，1200–1279 为 260（legacy §2.3，保留）。 */
+/** 右栏基线宽：≥1280 为 300，1200–1279 为 260。 */
 export const RAIL_W_WIDE = 300;
 export const RAIL_W_NARROW = 260;
 /** 折叠断点：窗口 < 1280 时右栏收窄到 260。 */
@@ -22,8 +21,8 @@ export const RAIL_NARROW_BELOW = 1280;
 /** 打招呼占位会话的 uid 前缀（无匹配好友时插一条临时会话）。 */
 export const PENDING_UID_PREFIX = 'g';
 /**
- * 占位会话 uid 的**完整标记**。Boss 真实会话的 uid 也常以 `g` 开头（加密 uid），
- * 只判前缀会把真实会话整批判成占位：发不出消息，本地列表还会多出来历不明的草稿行。
+ * 占位会话 uid 的完整标记。Boss 真实会话的 uid 也常以 g 开头（加密 uid），
+ * 只判前缀会把真实会话整批判成占位：发不出消息、多出来历不明的草稿行。
  */
 export const PENDING_UID_MARK = 'pending:';
 /** 未读数封顶显示。 */
@@ -31,10 +30,7 @@ export const UNREAD_CAP = 99;
 /** 自动投递**没有**轮询间隔（恒为 undefined，保留导出供契约测试断言）：状态全由心跳驱动。 */
 export const AUTO_TICK_MS = undefined;
 
-/**
- * 对话框宽度：`round(min(max(innerWidth * 0.5, 600), innerWidth * 0.8))`。
- * 四档验收：1200→600 / 1280→640 / 1440→720 / 1600→800。
- */
+/** 对话框宽度四档验收：1200→600 / 1280→640 / 1440→720 / 1600→800。 */
 export function detachWidth(innerWidth: number): number {
   if (!Number.isFinite(innerWidth) || innerWidth <= 0) return DETACH_MIN_W;
   const half = innerWidth * DETACH_VW;
@@ -43,8 +39,8 @@ export function detachWidth(innerWidth: number): number {
 }
 
 /**
- * 右栏（= 对话框内左段 Boss 列表）宽度，**已乘 `--ui-scale`**：大屏上右栏要和字号
- * 一起变宽。公式只有一份在 `canvas.ts:computeRailWidth`，这里保留旧名字供既有单测使用。
+ * 右栏（对话框内左段 Boss 列表）宽度，已乘 --ui-scale：大屏上右栏要和字号一起变宽。
+ * 公式只有一份在 canvas.ts computeRailWidth，这里保留旧名字供既有单测使用。
  */
 export function railWidth(innerWidth: number): number {
   return computeRailWidth(innerWidth);
@@ -71,8 +67,8 @@ export function createChatUi(): ChatUiState {
 }
 
 /**
- * 点某位 Boss。收起态点 ⇒ 选中并展开；展开态点 ⇒ 只切人。
- * A8：收起后再点**同一**位也必须重新展开。
+ * 点某位 Boss：收起态点 ⇒ 选中并展开；展开态点 ⇒ 只切人。
+ * A8：收起后再点同一位也必须重新展开。
  */
 export function pickFriend(state: ChatUiState, uid: string): ChatUiState {
   return { chatOpen: true, activeFriendsUid: uid };
@@ -100,10 +96,8 @@ export function filterFriends(friends: readonly Friend[], query: string): Friend
 }
 
 /**
- * 列表副行：最近一条消息 → 「（暂无消息）」；**只有本机占位会话**（还没在 Boss 上
- * 存在，`chat_open` 之前的那一行）才退到岗位名。
- *
- * 真实会话没有消息却显示岗位名，看起来就像「消息内容是这个岗位」（用户 m00720）。
+ * 列表副行：最近一条消息 → 「（暂无消息）」；只有本机占位会话（chat_open 之前那行）才退到岗位名。
+ * 真实会话没消息却显示岗位名，看起来像「消息内容是这个岗位」。
  */
 export function friendLine(friend: Friend): string {
   const last = (friend.last_msg ?? '').trim();
@@ -119,10 +113,8 @@ export function friendLine(friend: Friend): string {
 export type FriendMsgTone = 'unread' | 'read' | 'sent' | 'plain';
 
 /**
- * 副行该用哪种颜色（已送达 / 已读 / 未读）：
- * `unread`（派生未读，判据见 `chat-read.ts`）或 `unread > 0` 为未读；否则在
- * `last_from_me` 为真时看 `last_status`（`2` 已读、`1` 已送达）。对方发的最后一条
- * 只有「未读」一种状态词——已读 / 送达说的都是我发的那条。
+ * 副行颜色：unread（派生未读，判据见 chat-read.ts）或 unread > 0 为未读；否则 last_from_me
+ * 为真时看 last_status（2 已读、1 已送达）。对方发的最后一条只有「未读」一种状态词。
  */
 export function friendMsgTone(friend: Friend, unread = false): FriendMsgTone {
   if (unread || (friend.unread ?? 0) > 0) return 'unread';
@@ -153,8 +145,7 @@ export function unreadText(n: number): string {
 
 /** 右栏头部的搜索占位（§5 逐字）。两段列表共用。 */
 export const CHAT_SEARCH_PLACEHOLDER = '搜索 HR / 公司 / 消息';
-/** 空态标题「没有会话」（不是「还没有会话」）。FriendList 必须消费这个常量，不在组件里
- * 另写一份字面量。 */
+/** 空态标题「没有会话」（不是「还没有会话」）。FriendList 必须消费这个常量，不在组件里另写字面量。 */
 export const CHAT_EMPTY_TITLE = '没有会话';
 export const CHAT_DETACH_EMPTY_TITLE = '在左侧 Boss 列表点一位，开始聊天';
 export const CHAT_DETACH_EMPTY_SUB = '点左侧 Boss 列表里的任意一位即可查看聊天';
@@ -170,8 +161,7 @@ export const CHAT_AI_BUSY_LABEL = '生成中…';
 export const CHAT_RAIL_TITLE = 'BOSS 消息';
 export const CHAT_DETACH_TITLE = 'Boss 消息';
 export const CHAT_DETACH_RAIL_TITLE = 'Boss 列表';
-/** 两处 aria-live 汇报区共用同一句（右栏 `chat-rail-state-announce` 与
- * 对话框 `chat-detach-state-announce`），避免两处字面量各自漂移。 */
+/** 两处 aria-live 汇报区共用同一句，避免两处字面量各自漂移。 */
 export const CHAT_STATE_ANNOUNCE_TEXT = '会话列表';
 
 /* ------------------------------------------------------------------ *
@@ -216,9 +206,8 @@ export function splitThread(messages: readonly ChatMessage[]): ThreadSplit {
 let localMsgSeq = 0;
 
 /**
- * 给**没有 `msg_id` 的乐观气泡**补一个会话内稳定的 `local_id`：用下标当 key 时，
- * 远程结果或前面插入一条都会让整表重 diff。身份取「发送方 + 时刻 + 正文」，
- * 在上一次的同列表中回填旧 id。
+ * 给没有 msg_id 的乐观气泡补会话内稳定的 local_id：用下标当 key 时，远程结果或前面
+ * 插入一条都会让整表重 diff。身份取「发送方 + 时刻 + 正文」，在上一次的同列表中回填旧 id。
  */
 export function seedLocalMsgIds(
   messages: readonly ChatMessage[],
@@ -321,8 +310,8 @@ export function matchFriendByCompany(friends: readonly Friend[], company: string
 }
 
 /**
- * 无匹配时插进列表头部的临时会话，uid 形如 `pending:<job.id>`。这类会话后端不认识，
- * 只能走「生成打招呼 → 发送这句」，不能 chat_send。名字只用公司名，不加前缀。
+ * 无匹配时插进列表头部的临时会话，uid 形如 pending:<job.id>。后端不认识这类会话，
+ * 只能走「生成打招呼 → 发送」，不能 chat_send；名字只用公司名，不加前缀。
  */
 export function pendingFriend(uid: string, company: string, title = ''): Friend {
   return {
@@ -338,17 +327,15 @@ export function pendingFriend(uid: string, company: string, title = ''): Friend 
 }
 
 /**
- * 占位会话判定：`pending:` 完整标记（或历史遗留的 `g` 前缀）**且**「从没聊过」的空行形态。
+ * 占位会话判定：pending: 完整标记（或历史遗留的 g 前缀）且「从没聊过」的空行形态。
  * 少了形态判据会把 Boss 真实会话误判成占位。
  */
 export function isPendingFriend(friend: Friend): boolean {
-  // 本机新建的真实会话（`local_only`）：uid 是 Boss 聊天页的加密 id，形态与占位行像，
-  // 但它已经能发消息、能拉历史——一旦误判成占位，输入框会消失、「移除」按钮会把它删掉。
+  // 本机新建的真实会话（local_only）形态与占位行像，但已能发消息拉历史：误判成占位会让输入框消失、被「移除」删掉。
   if (friend.local_only === true) return false;
   if (friend.last_time !== '' || friend.unread !== 0) return false;
   if (friend.uid.startsWith(PENDING_UID_MARK)) return true;
-  // 旧形态（`g` + 岗位标识）：光看前缀会把真实会话吃掉，所以补一条形态判据——
-  // 占位行的名字就是公司名，而真实会话的名字是 HR 的称呼。
+  // 旧形态（g + 岗位标识）：光看前缀会把真实会话吃掉，补形态判据——占位行名字是公司名，真实会话名字是 HR 称呼。
   return friend.uid.startsWith(PENDING_UID_PREFIX) && friend.name === friend.company;
 }
 
@@ -360,7 +347,7 @@ export function pendingJobId(friend: Friend): string {
   return '';
 }
 
-/** 该会话能不能用 `chat_send` 发消息（占位会话的 uid 以 `g` 开头）。 */
+/** 该会话能不能用 `chat_send` 发消息（占位会话不能）。 */
 export function isSendableFriend(friend: Friend): boolean {
   return !isPendingFriend(friend);
 }
@@ -371,9 +358,8 @@ export function withPending(head: Friend[], pending: Friend | null): Friend[] {
 }
 
 /**
- * 会话列表排序，三段：草稿占位置顶 → 有 `last_ts` 的按时间倒序 → 无时间的最后。
- * 后端已按 `last_ts DESC` 排过，但前端列表还掺着草稿与实时远程结果，需统一口径。
- * 纯函数，不改入参顺序。
+ * 会话列表排序三段：草稿占位置顶 → 有 last_ts 的按时间倒序 → 无时间的最后。
+ * 后端已按 last_ts DESC 排过，但前端列表掺着草稿与实时结果，需统一口径。纯函数，不改入参。
  */
 export function sortFriends(friends: readonly Friend[]): Friend[] {
   const rank = (f: Friend): number => {
@@ -398,9 +384,8 @@ export function sortFriends(friends: readonly Friend[]): Friend[] {
  * ------------------------------------------------------------------ */
 
 /**
- * 刚给某位 Boss 发出一条消息：把会话列表里那一行改成「我刚发了这句」。不重拉 `chat_friends`：
- * 那条命令要 reload 整个聊天页（0.7s 起步），为一行的状态刷整张表不值当。`last_status = 1` 是
- * 「已送达」，**不许伪造 2（已读）**；`unread` 必须清零，否则「未读」会一直盖住「送达」。
+ * 刚发出一条消息：把列表那一行改成「我刚发了这句」，不重拉 chat_friends（reload 整页 0.7s 起步，不值当）。
+ * last_status = 1 是「已送达」，不许伪造 2（已读）；unread 必须清零，否则「未读」盖住「送达」。
  */
 export function markFriendSent(
   friends: readonly Friend[],
@@ -431,16 +416,15 @@ export function markFriendSent(
  * ------------------------------------------------------------------ */
 
 /**
- * 会话列表合并：顺序同 `sortFriends`；**未变更的行返回同一个对象引用**，否则整表重建
- * 会让刷新卡住。远程已出现的会话不再保留占位副本。
+ * 会话列表合并：顺序同 sortFriends；未变更的行返回同一对象引用，否则整表重建会让刷新卡住。
+ * 远程已出现的会话不再保留占位副本。
  */
 export function mergeFriends(current: readonly Friend[], remote: readonly Friend[]): Friend[] {
   const byUid = new Map<string, Friend>();
   for (const f of current) byUid.set(f.uid, f);
   const remoteUids = new Set(remote.map((f) => f.uid));
   const pending = current.filter((f) => isPendingFriend(f) && !remoteUids.has(f.uid));
-  // 本机新建的真实会话：uid 与好友列表的 id 空间不同（加密 uid vs 数字 uid），
-  // 按 uid 一定匹配不上，只能靠「岗位 id 相同」或「公司名相同」判远程是否已收录。
+  // 本机新建的真实会话 uid 与好友列表 id 空间不同（加密 vs 数字），按 uid 匹配不上，靠「岗位 id 相同」或「公司名相同」判远程已收录。
   const localOnly = current.filter(
     (f) => f.local_only === true && !remoteUids.has(f.uid) && !remote.some((r) => confirmedBy(f, r)),
   );
@@ -477,8 +461,8 @@ function sameFriend(a: Friend, b: Friend): boolean {
 }
 
 /**
- * 消息列表合并：远程条目按 `msg_id` 对齐，内容一致就**保留原对象**（不重建、不重播动画）；
- * 本地独有的行（乐观气泡 / 本地缓存）留在原位；顺序以远程为准。
+ * 消息列表合并：远程条目按 msg_id 对齐，内容一致就保留原对象（不重建、不重播动画）；
+ * 本地独有的行（乐观气泡/本地缓存）留原位；顺序以远程为准。
  */
 export function mergeMessages(current: readonly ChatMessage[], remote: readonly ChatMessage[]): ChatMessage[] {
   const byId = new Map<string, ChatMessage>();
@@ -501,9 +485,8 @@ export function mergeMessages(current: readonly ChatMessage[], remote: readonly 
 }
 
 /**
- * 「这条会话该不该跳过远端拉取」的账本：只记上次**成功**拉取时的 `last_ts`，值没变就
- * 认为没有新消息（消息的 `time` 是展示串，拿它比较会丢精度）。三条铁律：`last_ts` 缺失
- * 一律照常拉取；只有成功才记账；值不等即照常拉取。
+ * 「这条会话该不该跳过远端拉取」的账本：只记上次成功拉取的 last_ts，值没变就没有新消息
+ * （time 是展示串，比较会丢精度）。三条铁律：last_ts 缺失照常拉取；只有成功才记账；值不等照常拉取。
  */
 export function makeMessagesMemo(): {
   shouldSkip: (uid: string, lastTs: number | null | undefined) => boolean;
@@ -584,10 +567,7 @@ export const FRIENDS_FAIL_PREFIX = '读取会话失败：';
 export const MESSAGES_FAIL_PREFIX = '读取消息失败：';
 /** 跳过远端拉取时的提示：明确告诉用户「没新消息」，文案跟按钮统一叫「刷新」。 */
 export const MESSAGES_FRESH_NOTE = '已是最新消息，点「刷新」可重新拉取。';
-/**
- * 消息流末尾只留前半句：刷新按钮就在列表头顶，气泡区里再教一遍只会把
- * 一句灰字拉成两行。
- */
+/** 消息流末尾只留前半句：刷新按钮就在列表头顶，再教一遍会把一句灰字拉成两行。 */
 export const MESSAGES_FRESH_SHORT = '已是最新消息';
 export const SEND_FAIL_PREFIX = '发送失败：';
 export const RESUME_SENT_NOTE = '简历已发出';
@@ -599,8 +579,8 @@ export const OPENING_SESSION_NOTE = '正在打开 Boss 会话…';
 export const OPEN_SESSION_FAIL_PREFIX = '建立会话失败：';
 
 /**
- * 给大模型看的对话上下文：`greet_draft` 只收一段文本、看不到聊天记录，所以在这里
- * 取最近 `take` 条**原样转述**（不改写、不摘要，改写归后端提示词），并跳过撤回行。
+ * 给大模型看的对话上下文：greet_draft 只收一段文本、看不到聊天记录，所以在这里取最近
+ * take 条原样转述（不改写不摘要，改写归后端提示词），并跳过撤回行。
  */
 export function aiReplyContext(
   messages: readonly ChatMessage[],

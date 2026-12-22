@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 配置页，固定窗三张卡：大模型 / 提示词 / 技能。可独立 mount，无必需 props。token 用量读数
- * 归顶栏 `.tb-stats`，此处不重复渲染。保存只提交 diff（`config/model.buildPatch`），掩码不回写、
- * 空串写 `''` 不写 `null`。
+ * 配置页，固定窗三张卡：大模型 / 提示词 / 技能。可独立 mount，无必需 props。
+ * token 用量读数归顶栏 .tb-stats，此处不重复渲染。
+ * 保存只提交 diff（buildPatch），掩码不回写、空串写 '' 不写 null（C11）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { getAppConfig, setAppConfig } from '../api/commands/config';
@@ -122,7 +122,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 </script>
 
 <template>
-  <!-- 窗体锚点 config-panel 已唯一，页容器不再重复挂 page-config。 -->
+  <!-- 页容器不重复挂 page-config：窗体锚点 config-panel 已是唯一锚点。 -->
   <section class="page page-config">
     <div
       class="config-modal is-open pan-modal"
@@ -197,7 +197,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
               </label>
             </div>
 
-            <!-- 第二行：模型 + 两档温度（温度调的就是这个模型的发散程度） -->
             <div class="cfg-row-llm">
               <label class="cfg-field">
                 <span class="label">模型</span>

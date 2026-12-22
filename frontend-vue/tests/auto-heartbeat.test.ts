@@ -1,11 +1,8 @@
 // @vitest-environment jsdom
 /**
- * 登录态心跳（`lib_ui/auto-heartbeat.ts`）的契约。
- *
- * 三条硬约束：
- * 1. 心跳间隔 60~90 秒随机（用户裁决），不是每秒；
- * 2. 开表 / 停表**只**取决于登录态，与「自动投递是否在跑」无关；
- * 3. 连续失败最多重试 3 次即停表，不做无限重试。
+ * 登录态心跳（`lib_ui/auto-heartbeat.ts`）的契约。三条硬约束：
+ * 心跳间隔 60~90 秒随机（不是每秒）；开表 / 停表**只**取决于登录态，与「自动投递是否在跑」无关；
+ * 连续失败最多重试 3 次即停表，不做无限重试。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {

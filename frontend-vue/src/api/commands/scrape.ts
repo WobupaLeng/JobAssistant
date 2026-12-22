@@ -8,6 +8,7 @@ import type {
   LoginSaveReply,
   LoginStatus,
   LogoutReply,
+  ScrapeArgs,
   ScrapeProgress,
   ScrapeReply,
   ScrapeUpdate,
@@ -17,17 +18,15 @@ import type {
  * 启动抓取。`scrape_start` 的 `args` 是 struct 参数，**必须**包一层 `{ args }`。
  * 门槛只从 `get_scoring_spec` 取（C10），调用方不得硬编码。
  */
-export function scrapeStart(params: {
-  platform: string;
-  keywords: readonly string[];
-  maxJd: number;
-  minScore: number;
-}): Promise<ScrapeReply> {
+export function scrapeStart(params: ScrapeArgs): Promise<ScrapeReply> {
   return invokeArgs<ScrapeReply>('scrape_start', {
     platform: params.platform,
     keywords: [...params.keywords],
     maxJd: params.maxJd,
     minScore: params.minScore,
+    // 「按求职期望搜索」恒发显式布尔：关闭也要发 false，不发 undefined
+    // （prune 会丢掉 undefined，等价后端缺省；显式 false 语义更清晰）。
+    useExpectations: params.useExpectations === true,
   });
 }
 

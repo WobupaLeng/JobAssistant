@@ -1,12 +1,7 @@
 /**
  * 登录接线的组件级行为（jsdom）：订阅 `login-state` → 徽标、退订、兜底查询、
- * 「保存登录 / 退出登录」命令化、`resolve-scan-flag` 显隐。
- *
- * 为什么必须挂真 `window.__TAURI_INTERNALS__` 而不是 `vi.stubGlobal('window', …)`：
- * 后者会把 jsdom 的 `Event` / `MouseEvent` 构造函数一起换掉，@vue/test-utils 的
- * `trigger()` 会在 `new Event(...)` 处炸成
- * `TypeError: (intermediate value)(intermediate value) is not a constructor`。
- * 所以这里只往真 window 上挂两个属性，`afterEach` 再删掉。
+ * 「保存登录 / 退出登录」命令化、`resolve-scan-flag` 显隐。必须往真 window 上挂假 IPC 而不是
+ * `vi.stubGlobal('window', …)`：后者会换掉 jsdom 的 Event / MouseEvent 构造器，trigger() 会炸。
  */
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -193,10 +188,9 @@ describe('PlatformCard: 登录 / 退出 / 扫码', () => {
 
 describe('DashboardPage: login-state 订阅', () => {
   /**
-   * 注意：`installFake` 返回的 `emit()` 会广播给所有登记过的回调，而
-   * `transformCallback` 是全局单调递增的 id —— 所以每个用例只拿到自己那一次
-   * 挂载产生的监听。这条 helper 把「等监听真正登记完」写成一个明确的前置断言，
-   * 免得事件早于 `plugin:event|listen` 回到页面就丢了（表现为徽标纹丝不动）。
+   * `installFake` 的 `emit()` 广播给所有登记过的回调，`transformCallback` 的 id 全局单调
+   * 递增——每个用例只拿到自己那次挂载的监听；这条 helper 前置断言「监听已登记完」，
+   * 免得事件早于 `plugin:event|listen` 回到页面就丢（徽标纹丝不动）。
    */
   async function mountDashboard(): Promise<ReturnType<typeof mount>> {
     const w = mount(DashboardPage, { props: { activeNav: 'dashboard' } });

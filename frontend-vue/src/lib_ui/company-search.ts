@@ -39,10 +39,8 @@ export function searchFromReply(reply: CompanyJobsReply): SearchState {
 }
 
 /**
- * 结果标题。
- *
- * 严格同名时说「共 N 个岗位」；包含匹配必须点明「名称包含」并让人看清每行公司名
- * ——否则用户会以为「搜字节」搜出来的都是字节跳动本部（用户 m01529 的裁决）。
+ * 结果标题。严格同名时说「共 N 个岗位」；包含匹配必须点明「名称包含」并让人看清每行
+ * 公司名——否则用户会以为「搜字节」搜出来的都是字节跳动本部。
  */
 export function headline(state: SearchState): string {
   if (state.phase === 'idle') return '';

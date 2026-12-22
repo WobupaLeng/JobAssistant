@@ -36,7 +36,7 @@ import RunLine from '../components/logs/RunLine.vue';
 
 defineProps<{ activeNav?: string }>();
 const emit = defineEmits<{
-  /** 浮层窗只有「回到概览」一个去向：聊天不是页（SPEC-001 AC9）。 */
+  /** 浮层窗只有「回到概览」一个去向：聊天不是页。 */
   (e: 'navigate', nav: 'dashboard'): void;
 }>();
 
@@ -51,8 +51,8 @@ const decDone = ref(false);
 /** 库里决策总数（不受已加载条数影响）。 */
 const decTotal = ref(0);
 /**
- * 各档（按 `decisionTone` 归属）的**全库**条数。界面只加载了前几页，用已加载行去数必然
- * 偏小，所以计数一律走后端 `decision_counts`。
+ * 各档（按 decisionTone 归属）的全库条数。界面只加载了前几页，用已加载行去数必然偏小，
+ * 所以计数一律走后端 decision_counts。
  */
 const decToneCounts = ref<Record<'bad' | 'primary' | 'other', number>>({
   bad: 0,
@@ -73,7 +73,15 @@ const refreshing = ref(false);
 
 let cursor: LogCursor = { ...INITIAL_CURSOR };
 
-const visibleRuns = computed(() => filterRuns(runRows.value, levels.value, runKeyword.value));
+/**
+ * 展示倒序（用户裁决 2026-12-22）：最新一条在最上面。内部 runRows 仍按时间正序喂 seq 游标，
+ * 倒序只在展示层翻转。
+ */
+const visibleRuns = computed(() =>
+  filterRuns(runRows.value, levels.value, runKeyword.value)
+    .slice()
+    .reverse(),
+);
 const visibleDecisions = computed(() =>
   filterDecisions(decisions.value, decFilter.value, decKeyword.value),
 );
@@ -85,8 +93,8 @@ const runCount = computed(() =>
 /** 全量（不受筛选影响）的级别分档条数：只看总数时，出错还得自己一屏屏数。 */
 const runLevelsText = computed(() => levelCountsText(countLevels(runRows.value)));
 /**
- * 生效中的筛选条件文案。级别筛选最容易被误判成「没生效」——同一种级别的行占了全部时，
- * 点开它行数当然不变；把条件直接写在计数旁边，用户一眼就能确认自己点到了什么。
+ * 生效中的筛选条件文案。级别筛选最容易被误判成「没生效」——把条件写在计数旁边，
+ * 用户一眼就能确认自己点到了什么。
  */
 const runFilterText = computed(() => {
   const parts: string[] = [];
@@ -97,12 +105,9 @@ const runFilterText = computed(() => {
   return parts.join(' · ');
 });
 /**
- * 是否跟在最新一条后面滚（正序时最新在最下面）。
- * 初值 false：首次载入停在最上面：第一行在最上方、从上往下读，
- * 一进来就跳到末尾等于把第一条藏起来。滚到底部后自动接管跟随，再往上翻就脱钩。
+ * 是否停在最上面 = 是否正看着最新一条（倒序视图最新在最上）。
+ * 初值 true：一进来就该看到最新的日志。往下翻历史即脱钩，回顶或点「回到最新」恢复。
  */
-const stickBottom = ref(false);
-/** 是否停在最上面。和 stickBottom 一起把「回到最新」限制在「看中间某段历史」时出现。 */
 const atTop = ref(true);
 const runBox = ref<HTMLElement | null>(null);
 /** 「全部」的全库条数；翻页可能先于计数返回，这里兜住已加载条数。 */
@@ -196,8 +201,8 @@ async function loadDecisions(): Promise<void> {
 }
 
 /**
- * 无限滚动：拿当前最后一条的 id 当 `beforeId` 再取 10 条更旧的（`afterId` 只能取比游标
- * 更新的记录，往下翻必须用 `beforeId`）。不足一页即到底；到底或正在加载时直接返回。
+ * 无限滚动：拿当前最后一条的 id 当 beforeId 再取 10 条更旧的（afterId 只能取比游标更新的
+ * 记录，往下翻必须用 beforeId）。不足一页即到底；到底或正在加载时直接返回。
  */
 async function loadMoreDecisions(): Promise<void> {
   if (decLoading.value || decLoadingMore.value || decDone.value) return;
@@ -230,39 +235,34 @@ function onDecisionScroll(ev: Event): void {
 }
 
 /**
- * 运行日志的跟随：列表按时间**正序**（第一行在最上面、最新一条在最底下），
- * 所以「跟随最新」= 贴到底部。8px 容差吃掉滚动条像素取整；
- * 用户往上翻看历史时自动跟随停止，点「回到最新」再恢复。
+ * 运行日志的跟随：列表展示倒序（最新一条在最上面），所以「跟随最新」= 贴着顶部。
+ * 8px 容差吃掉滚动条像素取整；往下翻看历史时自动跟随停止，回顶或点「回到最新」再恢复。
  */
 function onRunScroll(ev: Event): void {
   const el = ev.target as HTMLElement | null;
   if (!el) return;
   atTop.value = el.scrollTop <= 8;
-  stickBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
 }
 
 async function jumpLatest(): Promise<void> {
-  stickBottom.value = true;
-  atTop.value = false;
+  atTop.value = true;
   await nextTick();
-  const el = runBox.value;
-  el?.scrollTo({ top: el.scrollHeight });
+  runBox.value?.scrollTo({ top: 0 });
 }
 
 /*
- * 筛选条件一变就回到列表第一行：过滤后行数变少，滚动位置会停在原处（浏览器按比例夹住），
- * 看着像「点了没反应」。回到顶部才能看见筛选结果的第一条。
+ * 筛选条件一变就回到列表第一行：过滤后行数变少，滚动位置停在原处看着像「点了没反应」，
+ * 回到顶部才能看见筛选结果的第一条。
  */
 watch([levels, runKeyword], async () => {
-  stickBottom.value = false;
   atTop.value = true;
   await nextTick();
   runBox.value?.scrollTo({ top: 0 });
 });
 
 /*
- * 新行进来时：首次载入停在第一行（第一行在最上方）；之后只在用户已经贴着底部时跟随，
- * 往上翻看历史就不动——否则每条新行都把视线顶走。
+ * 新行进来时：首次载入停在顶部；之后只在用户贴着顶部（正看着最新）时跟随——
+ * 倒序视图下贴顶跟着回到顶部才能一直看到最新；往下翻看历史就不动——否则每条新行都把视线顶走。
  */
 watch(
   () => runRows.value.length,
@@ -275,14 +275,14 @@ watch(
       atTop.value = true;
       return;
     }
-    if (stickBottom.value) el.scrollTo({ top: el.scrollHeight });
+    if (atTop.value) el.scrollTo({ top: 0 });
   },
 );
 
-/* 切回运行日志时回到第一行：正序视图的默认读法是从上往下，不是从末尾往回看。 */
+/* 切回运行日志时回到最上面：倒序视图最上面就是最新一条。 */
 watch(view, async (v) => {
   if (v !== 'runtime') return;
-  stickBottom.value = false;
+  atTop.value = true;
   await nextTick();
   const el = runBox.value;
   el?.scrollTo({ top: 0 });
@@ -350,7 +350,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- 窗体锚点 decisions-panel 已唯一，页容器不再重复挂 page-logs。 -->
+  <!-- 页容器不重复挂 page-logs：窗体锚点 decisions-panel 已是唯一锚点。 -->
   <section class="page page-logs">
     <div
       class="decisions-modal hl-surface is-open pan-modal"
@@ -463,7 +463,7 @@ onBeforeUnmount(() => {
               >{{ runLevelsText }}</span
             >
             <button
-              v-if="!stickBottom && !atTop"
+              v-if="!atTop"
               type="button"
               class="btn btn-sm btn-ghost log-jump"
               data-testid="logs-jump-latest-btn"

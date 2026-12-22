@@ -1077,10 +1077,9 @@
   display: none;
 }
 
-/* 「暂停」主按钮的警示色（ .btn-pause；controls.css 未定义，在此补齐）。 */
-/* 「暂停」主按钮的警示色（ .btn-pause）。 */
- 数值走令牌 --btn-pause-*（浅色覆盖在 tokens.css 的 light 块）；悬停按原型是**改描边**，
-/* 不是 filter 提亮。 */
+/* 「暂停」主按钮的警示色（.btn-pause；controls.css 未定义，在此补齐）。
+   数值走令牌 --btn-pause-border / -bg / -fg（浅色覆盖在 tokens.css 的 light 块）；
+   悬停按原型是改描边，不是 filter 提亮。 */
 .btn-pause {
   border-color: var(--btn-pause-border);
   background: var(--btn-pause-bg);

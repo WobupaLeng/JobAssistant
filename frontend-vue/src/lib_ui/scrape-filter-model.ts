@@ -1,7 +1,7 @@
 /**
- * 筛选草稿：双写 + 只提交 diff。权威是后端 `scrape_defaults`，`localStorage` 只作兜底；
- * 整份回传会把后端 `null` 语义当成「删除该键」；400ms 防抖在调用方。**搜索关键词不在草稿里**：
- * `exclude` 是排除词，搜索词直接进 `scrape_start` 的 `keywords`，混成一条会发错。
+ * 筛选草稿：双写 + 只提交 diff。权威是后端 scrape_defaults，localStorage 只作兜底；
+ * 整份回传会把后端 null 语义当成「删除该键」；400ms 防抖在调用方。搜索关键词不在草稿里：
+ * exclude 是排除词，搜索词直接进 scrape_start 的 keywords，混成一条会发错。
  */
 import type { ScrapeDefaultsArgs } from '../api/types';
 import { splitList } from './text';
@@ -32,12 +32,12 @@ import {
 export const DRAFT_KEY = 'aja.scrape_filter_draft';
 
 /**
- * 搜索关键词的本地存储键。关键词进 `scrape_start.keywords`，**不进** 后端
- * `scrape_defaults`（那是筛选条件），所以只能由界面自己落盘，否则 F5 一次就清了。
+ * 搜索关键词的本地存储键。关键词进 scrape_start.keywords、不进 scrape_defaults（那是筛选条件），
+ * 只能由界面落盘，否则 F5 一次就清了。
  */
 export const KEYWORDS_KEY = 'aja.scrape_keywords';
 
-/** 防抖窗口（毫秒）。`filter.rs:56`。 */
+/** 防抖窗口（毫秒）。 */
 export const SAVE_DEBOUNCE_MS = 400;
 
 /** 代码表：用于「按选项表顺序重排」与「过滤未知代码」。 */
@@ -62,6 +62,11 @@ export interface FilterDraft {
   founded: string;
   /** `'on'`/`'off'`：投递前是否按「岗位名显示短期项目」排除。 */
   short_term: string;
+  /**
+   * 抓取行为开关（只随 scrape_start 发，不进 set_scrape_defaults，因此不在 BACKEND_KEYS 里）。
+   * 始终写显式布尔：false 与 undefined 在 encode / diff 里不是同一个值。
+   */
+  use_expectations: boolean;
 }
 
 /** 默认草稿：每次调用返回全新对象，避免共享可变更的数组。 */
@@ -83,12 +88,13 @@ export function createDraft(): FilterDraft {
     weekend: 'any',
     founded: '',
     short_term: 'on',
+    use_expectations: false,
   };
 }
 
 // ---------------------------------------------------------------- 编解码
 
-/** 16 个键的固定顺序。手改草稿字符串时顺序无所谓，但写出去时保持稳定便于 diff。 */
+/** 18 个键的固定顺序。手改草稿字符串时顺序无所谓，但写出去时保持稳定便于 diff。 */
 const KEYS: readonly (keyof FilterDraft)[] = [
   'city',
   'job_type',
@@ -106,6 +112,7 @@ const KEYS: readonly (keyof FilterDraft)[] = [
   'weekend',
   'founded',
   'short_term',
+  'use_expectations',
 ];
 
 /** 反斜杠与换行要转义：草稿是 `key=value` 逐行的，值里带换行会把行结构冲垮。 */
@@ -146,18 +153,19 @@ function splitIds(raw: string): string[] {
     .filter((s) => s.length > 0);
 }
 
-/** 草稿 → 单行文本。17 行，顺序见 `KEYS`。 */
+/** 草稿 → 单行文本。18 行，顺序见 `KEYS`。 */
 export function encode(d: FilterDraft): string {
   const value = (k: keyof FilterDraft): string => {
     const v = d[k];
     if (Array.isArray(v)) return joinIds(v);
     if (typeof v === 'number') return String(v);
+    if (typeof v === 'boolean') return v ? 'true' : 'false';
     return v;
   };
   return KEYS.map((k) => `${k}=${esc(value(k))}`).join('\n');
 }
 
-/** `keep_known` 的语义：只留表里有的代码，并**按表顺序**排好（`filter.rs:398-410`）。 */
+/** `keep_known` 的语义：只留表里有的代码，并**按表顺序**排好。 */
 function keepKnown(sel: readonly string[], table: CodeTable): string[] {
   const known = new Set(sel);
   const out: string[] = [];
@@ -187,7 +195,7 @@ function clampPages(v: unknown): number {
 }
 
 /**
- * 单行文本 → 草稿。**任何脏数据都不能抛**：未知键丢弃，非法值回落默认。
+ * 单行文本 → 草稿。任何脏数据都不能抛：未知键丢弃，非法值回落默认。
  */
 export function decode(raw: string | null | undefined): FilterDraft {
   const d = createDraft();
@@ -258,6 +266,9 @@ export function decode(raw: string | null | undefined): FilterDraft {
         if (v === 'on' || v === 'off') d.short_term = v;
         break;
       }
+      case 'use_expectations':
+        if (value.trim() === 'true') d.use_expectations = true;
+        break;
       default:
         break;
     }
@@ -268,8 +279,8 @@ export function decode(raw: string | null | undefined): FilterDraft {
 // ---------------------------------------------------------------- 选项开关
 
 /**
- * 多选开关：已在选里就移除，否则追加，然后**按表顺序**重排——
- * `diffArgs` 用位置逐个比对，顺序不稳会产生假 diff。
+ * 多选开关：已在选里就移除，否则追加，然后按表顺序重排——
+ * diffArgs 用位置逐个比对，顺序不稳会产生假 diff。
  */
 export function toggleCode(sel: readonly string[], code: string, table: CodeTable): string[] {
   if (sel.includes(code)) return sel.filter((c) => c !== code);
@@ -284,8 +295,8 @@ interface BackendKey {
 }
 
 /**
- * 14 条映射（`filter.rs:530-560`）。蛇形→驼峰在这里一次性定死，
- * 别在别处再写一遍——C3 的静默失效就是从这种重复开始的。
+ * 14 条映射。蛇形→驼峰在这里一次性定死，别在别处再写一遍——
+ * C3 的静默失效就是从这种重复开始的。
  */
 export const BACKEND_KEYS: readonly BackendKey[] = [
   { field: 'city', name: 'city' },
@@ -305,8 +316,8 @@ export const BACKEND_KEYS: readonly BackendKey[] = [
 ];
 
 /**
- * 读取用的键：写入走驼峰 `name`，读回是蛇形（后端按 `scrape_defaults.<snake>` 拼出）。
- * 多词键两种写法不同，单字键恰好相同会掩盖这个缺陷。本表与 `BACKEND_KEYS` 一一对应。
+ * 读取用的键：写入走驼峰 name，读回是蛇形（后端按 scrape_defaults.<snake> 拼出）。
+ * 多词键两种写法不同，单字键恰好相同会掩盖这个缺陷。本表与 BACKEND_KEYS 一一对应。
  */
 export const BACKEND_READ_KEYS: Readonly<Record<keyof ScrapeDefaultsArgs, string>> = {
   city: 'city',
@@ -372,8 +383,8 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 /**
- * 只发变化的键。`known` 是上次从后端读到的值，首次传 `{}`；返回 `{}` 时**不要发**
- * `set_scrape_defaults`。`founded` 为空时该键不出现——`null` 会被当成「删除该键」。
+ * 只发变化的键。known 是上次从后端读到的值，首次传 {}；返回 {} 时不要发 set_scrape_defaults。
+ * founded 为空时该键不出现——null 会被当成「删除该键」。
  */
 export function diffArgs(known: Partial<ScrapeDefaultsArgs>, d: FilterDraft): ScrapeDefaultsArgs {
   const out: Record<string, unknown> = {};
@@ -564,18 +575,18 @@ export function customSalaryText(low: string, high: string): string {
 
 // ---------------------------------------------------------------- 搜索关键词
 
-/** 关键词输入框的提示（`filter.rs` 的 KeywordBox 逐字）。 */
+/** 关键词输入框的提示（逐字）。 */
 export const KW_PLACEHOLDER = '输入后回车添加（可空格/逗号分隔多个）';
 
-/** 关键词重复时的提示（`filter.rs` commit() 的 fail 文案）。 */
+/** 关键词重复时的提示（fail 文案）。 */
 export const KW_DUPLICATE_NOTE = '这个关键词已经在列表里了';
 
-/** 关键词为空时的提示（`panel.rs` on_start 的 fail 文案）。 */
+/** 关键词为空时的提示（fail 文案）。 */
 export const KW_REQUIRED_NOTE = '请先填关键词，多个关键词用逗号或顿号分隔';
 
 /**
  * 把一段自由文本并进关键词列表（切开、trim、去空、保留原顺序去重），
- * 并报告追加了几个——界面靠 `added.length === 0` 判断要不要提示重复。
+ * 并报告追加了几个——界面靠 added.length === 0 判断要不要提示重复。
  */
 export function mergeKeywordList(
   current: readonly string[],
@@ -597,8 +608,8 @@ export function normalizeKeywords(raw: readonly string[]): string[] {
 }
 
 /**
- * `scrape_start` 的 `keywords` 载荷，**只来自搜索关键词列表**：
- * 严禁读 `draft.exclude`，排除词是「命中即否决」的过滤条件。
+ * scrape_start 的 keywords 载荷，只来自搜索关键词列表：
+ * 严禁读 draft.exclude，排除词是「命中即否决」的过滤条件。
  */
 export function searchKeywords(keywords: readonly string[]): string[] {
   return normalizeKeywords(keywords);

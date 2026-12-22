@@ -175,7 +175,7 @@ export function tokenText(n: number): string {
 // ---------------------------------------------------------------- 事件流
 
 /**
- * 事件流里一行。`tag` 是行首标记，`tone` 决定颜色（`panel.rs` 的 FeedLine）。
+ * 事件流里一行。tag 是行首标记，tone 决定颜色。
  * `ts` 是**接收时刻**（`ScrapeUpdate` 不带时间戳，前端 drain 时补），用于与运行日志
  * 在同一条时间线上混排；`n` 是单调序号，只用来给混排后的行一个稳定 key。
  */
@@ -193,7 +193,7 @@ export interface FeedLine {
  */
 export const FEED_ACCEPTED_TAG = '✔';
 
-/** 被规则跳过的标记（`panel.rs` to_feed_line 的另一半）。 */
+/** 被规则跳过的标记。 */
 export const FEED_SKIPPED_TAG = '跳过';
 
 /** 事件流最多留多少行（超出从头部丢，`FEED_MAX`）。 */

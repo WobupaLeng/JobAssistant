@@ -16,7 +16,7 @@ export function dash(s: string | null | undefined): string {
   return v === '' ? DASH : v;
 }
 
-/** 抽屉标题：空标题补「（无标题）」（`drawer.rs:157-161`）。 */
+/** 抽屉标题：空标题补「（无标题）」。 */
 export function detailTitle(job: Job): string {
   const t = job.title.trim();
   return t === '' ? '（无标题）' : t;
@@ -34,7 +34,7 @@ export function detailHeadChips(job: Job): string[] {
 
 /**
  * 分数位：未打分（0）显示破折号，否则原样数字。
- * **不夹取、不换算**——满分只用于旁边那行 `/ N 分`。
+ * 不夹取、不换算——满分只用于旁边那行 / N 分。
  */
 export function detailScoreText(score: number): string {
   return score === 0 ? DASH : String(score);
@@ -57,8 +57,8 @@ export function detailScoreClass(score: number, minScore: number | null): string
 }
 
 /**
- * 是否达门槛：只有「门槛已知**且**已打分」才给结论，否则 `null`（不渲染这枚 chip）。
- * 宁可不说，也不说错（`drawer.rs:102-111`）。
+ * 是否达门槛：只有「门槛已知且已打分」才给结论，否则 null（不渲染这枚 chip）。
+ * 宁可不说，也不说错。
  */
 export function passesThreshold(score: number, minScore: number | null): boolean | null {
   if (minScore === null) return null;
@@ -95,14 +95,14 @@ export function detailChips(
   return out;
 }
 
-/** 打分依据。空理由时按"读取中 / 无打分说明"降级（`drawer.rs:113-122`）。 */
+/** 打分依据。空理由时按「读取中 / 无打分说明」降级。 */
 export function detailReason(job: Job, jdLoading: boolean): string {
   const r = job.score_reason.trim();
   if (r !== '') return r;
   return jdLoading ? '读取中…' : '无打分说明';
 }
 
-/** JD 正文的四种降级形态（`drawer.rs:124-135`），顺序不能换。 */
+/** JD 正文的四种降级形态，顺序不能换。 */
 export function detailJdText(job: Job, jdLoading: boolean, jdError: string): string {
   const t = job.jd_text.trim();
   if (t !== '') return job.jd_text;
@@ -124,7 +124,7 @@ export function hiringText(hiringCount: number): string {
   return hiringCount > 0 ? `${hiringCount} 个岗位` : DASH;
 }
 
-/** HR 列：姓名 · 职位，任意一边缺失就让位（`drawer.rs:181-185`）。 */
+/** HR 列：姓名 · 职位，任意一边缺失就让位。 */
 export function hrText(job: Job): string {
   const n = dash(job.hr_name);
   const p = dash(job.hr_position);
@@ -134,15 +134,15 @@ export function hrText(job: Job): string {
 }
 
 /**
- * 入库时间：优先 `updated_at`（重算会刷新它），没有再用 `created_at`；
- * 两者都 ≤0 → 破折号。C14：`fmtTime` 同时吃秒与毫秒，UTC+8。
+ * 入库时间：优先 updated_at（重算会刷新它），没有再用 created_at；两者都 ≤0 → 破折号。
+ * C14：fmtTime 同时吃秒与毫秒，UTC+8。
  */
 export function detailWhen(job: Job): string {
   const raw = job.updated_at > 0 ? job.updated_at : job.created_at;
   return raw > 0 ? fmtTime(raw) : DASH;
 }
 
-/** kv 表十行，顺序照 `drawer.rs:270-317`。 */
+/** kv 表十行。 */
 export function detailKv(job: Job): DetailKvRow[] {
   const active = (job.hr_active_status ?? '').trim();
   return [
@@ -174,8 +174,8 @@ export function detailLink(job: Job): string | null {
 }
 
 /**
- * 是否需要补拉完整 JD：列表接口不返回 `jd_text`（体积太大），
- * 打开时为空就 `get_job` 补一次。**补拉失败不能把抽屉干掉**。
+ * 是否需要补拉完整 JD：列表接口不返回 jd_text（体积太大），打开时为空就 get_job 补一次。
+ * 补拉失败不能把抽屉干掉。
  */
 export function needsJdFetch(job: Job): boolean {
   return job.jd_text.trim() === '';
@@ -184,13 +184,13 @@ export function needsJdFetch(job: Job): boolean {
 // ---------------------------------------------------------------- 单条动作
 
 /**
- * 详情抽屉底部的两个单条动作（原型 `job-detail-reject-btn` / `job-detail-deliver-btn`）。
+ * 详情抽屉底部的单条动作（job-detail-reject-btn / job-detail-deliver-btn）。
  * 「不投递」对已排除的岗位反向变成「撤销否决」，否则会出现点了没反应的按钮。
  */
 export type DetailAction = 'reject' | 'allow' | 'deliver';
 /**
- * 追溯型动作：`undo-deliver` 把「已投递」放回待投递（`unmark_delivered`）。它与 `deliver`
- * 成对出现在「已投递」页签上，语义是撤回而非新增状态。
+ * 追溯型动作：undo-deliver 把「已投递」放回待投递（unmark_delivered）。
+ * 与 deliver 成对出现在「已投递」页签上，语义是撤回而非新增状态。
  */
 export type DetailAct = DetailAction | 'undo-deliver';
 
@@ -203,9 +203,9 @@ export interface DetailActionMeta {
 }
 
 /**
- * 底部两颗动作按钮：**页签决定可做哪些事**（pending 是不投递 / 标记已投递，rejected 是撤销
- * 否决，delivered 是放回待投递）。不按页签裁会让同一行既是 rejected 又是 delivered；没给页签
- * （单测直接调）时才退回看 `job.status`。
+ * 底部动作按钮：页签决定可做哪些事（pending 是不投递 / 标记已投递，rejected 是撤销否决，
+ * delivered 是放回待投递）。不按页签裁会让同一行既是 rejected 又是 delivered；
+ * 没给页签（单测直接调）时才退回看 job.status。
  */
 export function detailActions(job: Job, tab?: string): readonly DetailActionMeta[] {
   const delivered = job.status === 'delivered';
@@ -214,8 +214,7 @@ export function detailActions(job: Job, tab?: string): readonly DetailActionMeta
       {
         action: 'allow',
         testId: 'job-detail-allow-btn',
-        // 与列表批量条同口径：这一页签上是「撤销否决」回未投递，
-        // 写「允许投递」会让人以为是给这个岗位再投一次。
+        // 与列表批量条同口径：这一页签上是「撤销否决」回未投递，写「允许投递」会误导。
         label: '撤销否决',
         btnClass: 'btn btn-sm btn-ghost',
         disabled: false,
@@ -242,8 +241,7 @@ export function rejectAction(job: Job): DetailActionMeta {
     ? {
         action: 'allow',
         testId: 'job-detail-allow-btn',
-        // 与列表批量条、卡片上的同一动作统一叫「撤销否决」：
-        // 这个动作是把已否决的岗位放回待投递，不是「允许投递」再投一次。
+        // 与列表批量条、卡片上的同一动作统一叫「撤销否决」：放回待投递，不是再投一次。
         label: '撤销否决',
         btnClass: 'btn btn-sm btn-ghost',
         disabled: false,

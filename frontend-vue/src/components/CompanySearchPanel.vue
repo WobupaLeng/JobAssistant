@@ -1,12 +1,7 @@
 <!--
-  按公司搜岗位的浮层（用户 m01529）。
-
-  两条路，互不影响别的会话/岗位：
-  - 「查看 JD」走 `company_job_preview`，**只读**：不入库、不出现在任何列表里。
-  - 「加入待投递」走 `job_import`，写库后立刻出现在「未投递」页签（父级刷新列表）。
-
-  浮层自己只管展示与两条动作的进行态；搜索请求与结果状态由页面持有
-  （`DashboardPage.vue` 的 `companySearch`），因为「加入以后刷新哪个列表」是页面的事。
+  按公司搜岗位的浮层。两条路：查看 JD 走 company_job_preview（**只读**：不入库、不出现在
+  任何列表里）；加入待投递走 job_import，写库后出现在「未投递」页签（父级刷新列表）。
+  浮层只管展示与两条动作的进行态；搜索状态由 DashboardPage 的 companySearch 持有。
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';

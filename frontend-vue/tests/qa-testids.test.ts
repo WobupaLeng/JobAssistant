@@ -1,13 +1,7 @@
 /**
- * QA 回归（缺陷 #4 中）：testid 必须与冻结原型逐字一致。
- *
- * 历史缺陷成串出现：列表页签写成 `job-tab-pending` / `job-tab-count-pending`，
- * 而原型是 `job-tab-pending-tab` / `job-tab-pending-count`；排序缺
- * `job-sort-arrow`；敏感库入口写成 `sensitive-open-btn`；`chat-detach-head`
- * 只有 class 没有 testid；右栏 `chat-rail` 重复挂了两处。
- * 每一条都会让 E2E 选择器落空，且**不会报错**——只是永远选不到元素。
- *
- * 真源是 `prototypes/ui-v1/index.html`（UI_READY 冻结版）。
+ * QA 回归（缺陷 #4 中）：testid 必须与冻结原型逐字一致。历史缺陷成串（页签名、排序箭头、
+ * 敏感库入口、`chat-detach-head` 无 testid、右栏重复挂 `chat-rail`），每一条都让 E2E
+ * 选择器落空且不报错。真源是 `prototypes/ui-v1/index.html`（UI_READY 冻结版）。
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

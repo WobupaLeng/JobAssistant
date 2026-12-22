@@ -1,8 +1,7 @@
 <script setup lang="ts">
 /**
- * 城市选择器：省 → 市 两级联动 + 输入框搜索（单值 9 位编码）。`data-testid="scrape-filter-city"`
- * 必须留在**触发按钮**上，下游 E2E 与 `filter.rs` 都认这个字面量。交互状态机在
- * `city-picker.ts`，本文件只做 DOM 与焦点。
+ * 城市选择器：省→市两级联动 + 输入框搜索（单值 9 位编码）。data-testid="scrape-filter-city"
+ * 必须留在**触发按钮**上（下游 E2E 与 filter.rs 都认这个字面量）；交互状态机在 city-picker.ts。
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 

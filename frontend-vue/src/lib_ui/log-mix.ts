@@ -1,13 +1,8 @@
 /**
- * 概览页日志卡的「一条流」模型（用户 m00182 / m00374：运行日志与岗位事件流别分两块显示，
- * 主页合成一条时间线）。
- *
- * 合并的两类行用的是**同一个时钟**：运行日志是后端 `LogRow.ts` 的 Unix 毫秒，事件流本来
- * 不带时间，由 `DashboardPage.drainFeed` 在收到增量时补本地接收时刻（也是毫秒）。
- * 决策记录**不进这条线**——它在「决策记录」覆盖页里单独看（用户 m00404）。
- *
- * 这里只放纯函数：排序、截断、筛页签。DOM 与取数留在 `components/LogCard.vue` 与
- * `pages/DashboardPage.vue`。
+ * 概览页日志卡的「一条流」模型：运行日志与岗位事件流别分两块显示，主页合成一条时间线。
+ * 两类行用**同一个时钟**：运行日志是 `LogRow.ts` 的 Unix 毫秒，事件流不带时间、由
+ * `DashboardPage.drainFeed` 补本地接收时刻（毫秒）；决策记录**不进这条线**，走覆盖页。
+ * 这里只放纯函数：排序、截断、筛页签；DOM 与取数留在 LogCard.vue / DashboardPage.vue。
  */
 import type { FeedLine } from './scrape-panel-model';
 import type { LogLevel } from './logfmt';

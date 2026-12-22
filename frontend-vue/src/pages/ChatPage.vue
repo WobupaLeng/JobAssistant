@@ -1,8 +1,7 @@
 <script setup lang="ts">
 /**
- * 同屏聊天层。文件名保留 `ChatPage.vue`：契约测试按这个路径读源码取证。右栏常驻，对话框默认
- * `hidden`；点任意 Boss 展开且右栏让位；关闭按钮或 Esc 收起并**保留** activeFriend。会话列表
- * 启动时拉一次，自动投递由 `auto-heartbeat.ts` 驱动，**没有任何轮询**。
+ * 同屏聊天层（文件名保留：契约测试按此路径取证）。右栏常驻，点 Boss 展开且右栏让位，Esc 收起并保留 activeFriend。
+ * 自动投递由 `auto-heartbeat.ts` 驱动，没有任何轮询。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
@@ -94,11 +93,7 @@ import { peekGreetDraft, setGreetDraft, takeGreetDraft } from '../features/chat/
 import { actionFailPrefix, actionNote, type DetailAct } from '../lib_ui/job-detail-model';
 import { hasHigherOverlay } from '../lib_ui/overlay-stack';
 
-/**
- * 展开态上抛给 `App.vue` → `AppShell` 的 `.is-chat-open`：
- * 右栏让位与「列数 = 收起态 − 1」的 CSS 钩子都挂在那一个壳节点上。
- * 本层不再 emit `navigate` —— 聊天不是页，没有可去的页。
- */
+/** 展开态上抛给 App.vue → AppShell 的 `.is-chat-open`；聊天不是页，不 emit navigate。 */
 const emit = defineEmits<{
   (e: 'chat-open', open: boolean): void;
 }>();
@@ -123,43 +118,24 @@ const ui = ref(createChatUi());
 const messages = ref<ChatMessage[]>([]);
 const loadingMessages = ref(false);
 const note = ref('');
-/**
- * `note` 的语气：`bad` 红条（失败，可执行），`hint` 灰色说明（不是错误）。
- * 判据只看文案前缀：失败提示都带 `…失败：`，成功提示无前缀。
- */
+/** `note` 语气：`bad` 红条（失败）/ `hint` 灰说明；按文案前缀判（失败提示带 `…失败：`）。 */
 const noteTone = computed<'bad' | 'hint'>(() => {
   const text = note.value;
   if (text === MESSAGES_FRESH_NOTE) return 'hint';
-  // 读取/导航类失败一律按「重试」呈现。
   if (isRetryableNote(text)) return 'bad';
   if (/失败[:：]/.test(text)) return 'bad';
   return 'hint';
 });
 /** 顶部红条用的那句（只有真错误才占顶部）。 */
 const topNote = computed(() => (noteTone.value === 'bad' ? note.value : ''));
-/**
- * 消息流末尾灰色说明条用的那句。
- * 「已是最新消息，点「刷新」可重新拉取」在气泡区只用前半句：刷新按钮就在列表头顶，
- * 对话框里重复一遍只会把一句灰字挤成两行。列表头顶不再重复（用户要求撤掉那条灰条）。
- */
+/** 消息流末尾灰色说明条：「已是最新消息」用短句（MESSAGES_FRESH_SHORT），避免挤成两行。 */
 const bottomNote = computed(() => {
   if (noteTone.value !== 'hint') return '';
   return note.value === MESSAGES_FRESH_NOTE ? MESSAGES_FRESH_SHORT : note.value;
 });
-/**
- * 「已是最新消息」只在消息流末尾出现一次（见 `bottomNote`）。
- * 从前它还会在 Boss 列表最上方顶一条灰条，用户要求撤掉；这里保留判据是因为
- * 列表下方那条瞬态提示条要靠它让位（同一句话不必说两遍，见模板 `chat-note` 的 `v-if`）。
- */
+/** 「已是最新消息」只在消息流末尾出现一次；列表下的瞬态提示条靠它让位（模板 `chat-note` 的 `v-if`）。 */
 const freshNote = computed(() => (note.value === MESSAGES_FRESH_NOTE ? note.value : ''));
-/**
- * 第二条提示（`autoNote`，心跳/自动投递写的）：与 `note` 说的是**同一件事**时不再重复。
- *
- * 典型现场（用户 m00837）：sidecar 没起来 → 心跳先写「浏览器未连接：请先登录」，
- * 随后点开一条 Boss，读消息失败又把 `note` 写成「读取消息失败：sidecar 尚未启动。
- * 请先点「开始抓取」或「扫码登录」…」。两句都是「浏览器没连上」，并排就是同一句话
- * 说两遍；这里只留信息更全的那条（`note`），登录成功后两条照旧由 `onLoginState` 清掉。
- */
+/** 第二条提示（`autoNote`，心跳/自动投递写的）：与 `note` 说的是同一件事时不再重复，只留信息更全的 `note`。 */
 const extraNote = computed(() => {
   const text = autoNote.value;
   if (text === '') return '';
@@ -175,9 +151,8 @@ const autoNoteBad = computed(() => {
 });
 
 /**
- * 读取/建会话/发送失败时把 Playwright 原始文案换成一句「能照做」的话，
- * 原文仍进日志。只认三类原因：导航被打断、浏览器断开、会话被报成不存在；
- * 其余错误照原样显示。
+ * 失败时把 Playwright 原始文案换成「能照做」的话，原文仍进日志。
+ * 只认三类：导航被打断、浏览器断开、会话被报成不存在；其余照原样显示。
  */
 const RETRY_READ = '读取消息失败：Boss 页面没打开（网络慢或被风控拦了一次）。再点一次这条会话即可，仍失败就点「刷新」。';
 const RETRY_FRIENDS = '读取会话失败：Boss 页面没打开（网络慢或被风控拦了一次）。点「刷新」重试。';
@@ -215,11 +190,7 @@ const autoNote = ref('');
 const autoNoteOk = ref(false);
 let autoNoteTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * 状态心跳（`lib_ui/auto-heartbeat.ts`）：60~90 秒随机，只受登录限制。
- * 这是本页**唯一**的 `auto_greet_status` 周期性来源——没有 1 秒轮询。
- * 投递完成、发完消息、手动刷新都会调 `beat.start()` 立刻主动请求一次。
- */
+/** 状态心跳（`lib_ui/auto-heartbeat.ts`）：60~90 秒随机、只受登录限制，是本页唯一的 `auto_greet_status` 周期来源（无轮询）；完成/发消息/手动刷新调 `beat.start()` 立刻请求一次。 */
 let beat: HeartbeatTimer | null = null;
 
 /** `login-state` 的退订句柄（`subscribeLoginState`）；null = 没订阅上或已退订。 */
@@ -227,10 +198,7 @@ let unlistenLogin: UnlistenFn | null = null;
 /** 组件已卸载：`subscribeLoginState` 是 await 的，回来时据此立刻退订。 */
 let disposed = false;
 
-/* ------------------------------ 窗口宽度（宽度公式） --------------------------
- * `--detach-w` / `--rail-w` 由 AppShell 的 syncCanvas() 写入（canvas.ts 是唯一公式来源），
- * 本页不写行内样式，`.chat-detach.is-open { flex-basis: var(--detach-w) }` 直接吃变量，
- * 静态兜底留在 vue-chat.css。这里只保留一份只读镜像给单测与调试。 */
+/* 窗口宽度：--detach-w/--rail-w 由 AppShell 的 syncCanvas() 写入（canvas.ts 是唯一公式来源），本页只留只读镜像给单测与调试。 */
 
 const innerWidth = ref(typeof window === 'undefined' ? 1440 : window.innerWidth);
 const detachW = computed(() => detachWidth(innerWidth.value));
@@ -249,16 +217,10 @@ const composeRef = ref<InstanceType<typeof ChatCompose> | null>(null);
 
 /* ---------------------------------- 加载 ------------------------------------ */
 
-/**
- * 「该不该跳过远端拉取」的账本（模块级，整个页面生命周期有效）。不用 ref：它只影响要不要
- * 发请求，不参与渲染。
- */
+/** 「该不该跳过远端拉取」的账本（模块级，整个页面生命周期有效）；不用 ref，不参与渲染。 */
 const messagesMemo = makeMessagesMemo();
 
-/**
- * 界面这屏消息属于哪条会话（空串 = 还没显示过任何人的会话）。与 `activeFriendsUid` 分开
- * 记：选中先变、消息要等 `loadMessages` 回来才换，重建会话时 uid 还会中途变一次。
- */
+/** 界面这屏消息属于哪条会话（空串=未显示过）；与 `activeFriendsUid` 分开记：重建会话时 uid 会中途变一次。 */
 const feedUid = ref('');
 
 async function loadFriends(allowOpenSession = false): Promise<void> {
@@ -269,10 +231,7 @@ async function loadFriends(allowOpenSession = false): Promise<void> {
   const known = new Set(friends.value.map((f) => f.uid));
   const fresh = pending.filter((f, i) => !known.has(f.uid) && pending.findIndex((g) => g.uid === f.uid) === i);
   if (fresh.length > 0) friends.value = [...fresh, ...friends.value];
-  // 本地缓存的会话列表：库里有就直接先渲染，远程拉到之后按 uid 就地合并。
-  // 不读它，界面上就只剩「正在加载 + 一句报错」，本地数据等于白存。
-  // 判据是「还没有任何**真实**会话」：上面刚并进来的打招呼占位只是本机草稿，
-  // 它不算内容——只拿一条占位就跳过缓存，用户看到的就是「本地数据没加载」。
+  // 本地缓存先渲染、远程按 uid 就地合并；判据「还没有任何真实会话」——打招呼占位只是本机草稿，不算内容。
   if (!friends.value.some((f) => !isPendingFriend(f))) {
     try {
       const cached = await chatFriendsLocal();
@@ -295,9 +254,7 @@ async function loadFriends(allowOpenSession = false): Promise<void> {
       await sessionOpen('boss', 'chat');
       reply = await chatFriends();
     }
-    // 刷新不得改变展开态与选中：只把 activeFriend 的字段换成新的。
-    // 顺序不变，不整体替换：远程行与现有行**按 uid 就地改写**，未变的行引用保持不变，
-    // 只有真正变更的字段才触发那一行的重渲染：整表重建会让刷新卡住。
+    // 刷新不改展开态与选中；远程行按 uid 就地改写、不整体替换（整表重建会让刷新卡顿）。
     friends.value = mergeFriends(friends.value, reply.items);
     savePendingFriends(friends.value);
     if (reply.items.length === 0 && !friends.value.some(isPendingFriend)) note.value = FRIENDS_EMPTY_NOTE;
@@ -321,8 +278,6 @@ async function loadMessages(uid: string): Promise<void> {
   // 先展示本地持久化消息（不触发浏览器），再用远程结果增量合并。
   try {
     const local = await chatMessagesLocal(uid);
-    // feedUid：界面显示的这屏消息属于哪条会话。与选中 uid 分开记，是因为
-    // 「重建会话」会中途把 uid 换掉，此时屏上还是旧 uid 的那一屏。
     if (ui.value.activeFriendsUid === uid && feedUid.value !== uid && local.items.length > 0) {
       messages.value = seedLocalMsgIds(local.items, messages.value);
       feedUid.value = uid;
@@ -330,14 +285,9 @@ async function loadMessages(uid: string): Promise<void> {
   } catch {
     /* 本地读取失败不阻断远程加载 */
   }
-  // 会话列表里的 last_ts 说明服务端认为这条会话没有新消息，且上次已成功拉过同样的值
-  // → 直接用本地渲染，不打这一枪，否则点开每位 Boss 都要等 historyMsg。
-  // 每次进来都按当前 uid 重取：重建会话会把这个 uid 换掉，闭包里留旧对象会重复重建。
+  // last_ts 未变 = 服务端无新消息且上次已成功拉过同样的值：直接用本地渲染，不打 historyMsg。
+  // 判据与消息表是否为空无关（pick() 会先清空 messages 再读缓存，加 length>0 会让跳过分支永不成立）。
   const friend = friends.value.find((f) => f.uid === uid) ?? null;
-  // 判据只看「上次拉取成功时的 last_ts 与此刻是否相等」，与**此刻消息表是否为空无关**：
-  // `pick()` 切换会话时会先清空 `messages`，再进来读缓存，那一刻必然是空的 ——
-  // 加「length > 0」会让这个跳过分支永远不成立。
-  // 空表的正常路径由下面「本地缓存 >0 才渲染」与本函数末尾的远端请求兜住。
   if (messagesMemo.shouldSkip(uid, friend?.last_ts)) {
     note.value = MESSAGES_FRESH_NOTE;
     loadingMessages.value = false;
@@ -346,17 +296,15 @@ async function loadMessages(uid: string): Promise<void> {
   try {
     const reply = await chatMessages(uid);
     if (ui.value.activeFriendsUid !== uid) return;
-    // 远程结果**合并**而不是整体替换：按 msg_id 认同一行，乐观气泡原地保留。
-    // 浏览器抓取慢是事实，但界面不该为它闪一下。
+    // 远程结果按 msg_id 合并而非整体替换：乐观气泡原地保留，界面不闪。
     messages.value = seedLocalMsgIds(mergeMessages(messages.value, reply.items), messages.value);
     feedUid.value = uid;
     // 只有成功拉取才记账：失败/空结果记账会让下次误判「已最新」而漏消息。
     messagesMemo.noteFetched(uid, friend?.last_ts);
   } catch (e) {
     if (ui.value.activeFriendsUid !== uid) return;
-    // 这条会话的 uid 在 Boss 上已经不存在（列表没拉到也算这一类）：按岗位重新建一次会话，
-    // 拿到真 uid 再抓，**不去列表里再找一遍**。
-    // 重建成功后直接在本函数里按新 uid 再拉一次，**不递归**：新 uid 也落空时会无限重建。
+    // uid 在 Boss 上已不存在（列表没拉到也算）：按岗位重建会话拿真 uid 再抓，不去列表里再找一遍。
+    // 重建后按新 uid 再拉一次，不递归（新 uid 再落空会无限重建）。
     const rebound = await rebindDeadSession(friend, errText(e));
     if (rebound !== null) {
       ui.value = pickFriend(ui.value, rebound.uid);
@@ -399,21 +347,16 @@ async function pick(uid: string): Promise<void> {
     greet.value = null;
     draft.value = '';
     note.value = '';
-    // 占位会话（还没打过招呼的岗位）在 Boss 上**根本不存在**，直接拿它的假 uid
-    // 去拉消息只会报「找不到这条会话」。先真去建会话，拿到服务端分配的 uid，
-    // 再用真 uid 继续——占位行原地换掉。
+    // 占位会话在 Boss 上不存在：先真建会话拿服务端 uid，再用真 uid 继续，占位行原地换掉。
     if (friend !== null && isPendingFriend(friend)) {
-      // 建会话要真的去 Boss 上点「立即沟通」再等页面自己跳聊天页（实测 5–15 秒，最坏 ~80 秒）：
-      // 选中不能卡在这一步。先把占位行留在列表里、挂上「建立中」提示就返回，
-      // 用户可以接着点别的会话；真 uid 到了再回填这一行，人还停在这一行上就顺势进入。
+      // 建会话可能要几十秒（真去 Boss 上点「立即沟通」）：不卡选中，挂「建立中」就返回，真 uid 到了再回填/顺势进入。
       void ensureSession(friend).then((realUid) => {
         // 失败提示已由 `openSessionFor` 写好，占位行留着可以再点一次。
         if (realUid === '') return;
         // 用户已经点到别处：只回填这一行的 uid，不抢选中。
         if (ui.value.activeFriendsUid !== uid) return;
         ui.value = pickFriend(ui.value, realUid);
-        // 拿到真 uid 后同样走 `loadMessages`（不递归 `pick`）：
-        // uid 没变时递归进去 `switched` 为 false，会连消息都不拉。
+        // 拿到真 uid 后走 loadMessages（不递归 pick：uid 没变时 switched=false 会连消息都不拉）。
         void loadMessages(realUid);
       });
       return;
@@ -423,8 +366,7 @@ async function pick(uid: string): Promise<void> {
 }
 
 /**
- * 后端报「在 Boss 会话列表里找不到这条会话」时重新拿一次真实 uid（列表没拉到或 uid 已失效
- * 都会这么报，唯一走得通的路是按岗位重建会话）。只认这一句文案，别的失败一律不动。
+ * 后端报「在 Boss 会话列表里找不到这条会话」时按岗位重建会话重新拿真实 uid；只认这一句文案。
  * 返回新 uid 与换过 uid 的那一行；不是这种错误 / 没有岗位信息 / 重建失败时返回 `null`。
  */
 async function rebindDeadSession(
@@ -438,8 +380,7 @@ async function rebindDeadSession(
     const reply = await chatOpen(jobId);
     const realUid = (reply.uid ?? '').trim();
     if (realUid === '') return null;
-    // uid 是聊天页地址里的加密 id（与好友列表的数字 uid 不是一套），远程列表暂时认不出它，
-    // 打上 `local_only` 让刷新不再把这一行吃掉；岗位 id 一并记下，供远程收录后比对。
+    // uid 是聊天页地址里的加密 id（与数字 uid 不是一套），远程列表认不出：打 local_only 防刷新吃掉该行，岗位 id 记下供比对。
     const rebound: Friend = { ...friend, uid: realUid, job_id: friend.job_id ?? jobId, local_only: true };
     friends.value = friends.value.map((f) => (f.uid === friend.uid ? rebound : f));
     savePendingFriends(friends.value);
@@ -449,10 +390,7 @@ async function rebindDeadSession(
   }
 }
 
-/**
- * 正在后台建会话的行（key 是**建之前的占位 uid**，建好后这一行的 uid 就变了）。
- * 连点 / 双击同一行只发一次 `chat_open`：建一次会话要开浏览器点按钮，重复发就是重复开页面。
- */
+/** 正在后台建会话的行（key 是建之前的占位 uid）；同行连点只发一次 `chat_open`（开浏览器点按钮很贵）。 */
 const booting = new Map<string, Promise<string>>();
 
 /** 建会话；同一行在飞时复用同一个 Promise，调用方可以放心 await。 */
@@ -464,13 +402,9 @@ function ensureSession(friend: Friend): Promise<string> {
   return task;
 }
 
-/**
- * 把一条占位会话变成 Boss 上的真实会话，返回真实 uid（失败返回空串并写好提示）。
- * 「立即沟通」后跳转地址里已带着本次会话的 id，后端 `chat_open` 读的就是它，前端不做推断。
- */
+/** 占位会话 → Boss 真实会话，返回真实 uid（失败返回空串并写好提示）；后端 `chat_open` 从跳转地址读 id，前端不推断。 */
 async function openSessionFor(friend: Friend): Promise<string> {
-  // 真实会话也带着岗位 id（`commands_chat.rs` 从库里落的 `job_id`）：uid 失效时
-  // 同一套「立即沟通」同样能把它接回来，所以不只占位行能建会话。
+  // 真实会话也带岗位 id（库里落的 job_id）：uid 失效时同一套「立即沟通」能接回来，不只占位行能建会话。
   const jobId = friend.job_id ?? (isPendingFriend(friend) ? pendingJobId(friend) : '');
   if (jobId === '') {
     note.value = '这条会话缺少岗位信息，无法在 Boss 上建立会话';
@@ -489,9 +423,7 @@ async function openSessionFor(friend: Friend): Promise<string> {
     note.value = OPEN_SESSION_FAIL_PREFIX + 'Boss 没有返回会话标识';
     return '';
   }
-  // 占位行原地换成真实会话：uid 变了，名字/公司沿用占位行（服务端还没回列表）。
-  // `local_only`：`chat_open` 给的是聊天页地址里的加密 uid，与好友列表的数字 uid 不是一套，
-  // 不打标记的话下一次 `chat_friends` 合并会把这行整条删掉，刚打过招呼的 Boss 会消失。
+  // 占位行原地换成真实会话；local_only 防下一次 chat_friends 合并把该行整条删掉。
   friends.value = friends.value.map((f) =>
     f.uid === friend.uid ? { ...f, uid: realUid, job_id: f.job_id ?? jobId, local_only: true } : f,
   );
@@ -507,10 +439,7 @@ function close(): void {
 
 /* ------------------------- Boss 列表行内操作（下沉） ------------------------- */
 
-/**
- * 行内「打招呼」：先选中该行，再生成话术。必须先把选中态对齐，否则会给上一行的人生成话术；
- * 已选中时 `pick` 幂等（不重载消息），重复点同一行安全。
- */
+/** 行内「打招呼」：先选中该行再生成话术（否则会给上一行生成）；已选中时 pick 幂等，重复点安全。 */
 /** 手动打招呼新增的占位 HR 可移除：从内存与持久化里同时删除；不碰后端真实会话。 */
 const removableUids = computed(() => friends.value.filter(isPendingFriend).map((f) => f.uid));
 
@@ -525,8 +454,7 @@ function removePending(uid: string): void {
 async function greetFor(uid: string): Promise<void> {
   if (generating.value) return;
   if (ui.value.activeFriendsUid !== uid) await pick(uid);
-  // 话术要发得出去才算数：占位行没有真 uid，`chat_send` 无从下手，所以这里必须等会话建完。
-  // 等待不影响界面操作——`pick` 已经把「建立中」提示挂上去了。
+  // 占位行没有真 uid，chat_send 无从下手：必须等会话建完；等待期间界面已被 pick 挂上「建立中」。
   const friend = friends.value.find((f) => f.uid === uid) ?? null;
   if (friend !== null && isPendingFriend(friend) && (await ensureSession(friend)) === '') return;
   await generateGreet();
@@ -534,10 +462,7 @@ async function greetFor(uid: string): Promise<void> {
 
 /* -------------------------------- 岗位详情抽屉 -------------------------------- */
 
-/**
- * 复用概览页那只 `JobDetailDrawer`：本页只负责按这一行的岗位 id 取数，抽屉自己画、自己补拉 JD。
- * 门槛 / 满分仍只来自 `get_scoring_spec`（C10），本页不写任何分数常量。
- */
+/** 复用概览页的 `JobDetailDrawer`，本页只按岗位 id 取数；门槛/满分只来自 `get_scoring_spec`（C10），不写分数常量。 */
 const detailJob = ref<Job | null>(null);
 const detailMinScore = ref<number | null>(null);
 const detailScoreMax = ref<number | null>(null);
@@ -550,19 +475,15 @@ function friendJobId(friend: Friend): string {
 }
 
 /**
- * 拿到这条会话的岗位 id；本地没有、但会话行自带 `encryptJobId` 时，去详情页把 JD
- * 补抓一次入库再返回。
- *
- * 只由点击触发（看岗位详情 / 生成话术），且幂等：已经在库的岗位后端直接返回，
- * 不重抓不覆盖。抓回来的 id 就地写回这一行，同一次会话里不会再补第二遍。
+ * 拿岗位 id；本地没有但行自带 `encryptJobId` 时，去详情页补抓 JD 入库再返回。
+ * 只由点击触发且幂等：在库岗位后端直接返回，抓回的 id 就地写回该行，不会重复补。
  */
 async function ensureFriendJob(friend: Friend): Promise<string> {
   const local = friendJobId(friend);
   if (local !== '') return local;
   let enc = (friend.encrypt_job_id ?? '').trim();
   if (enc === '') {
-    // 首屏那一份来自本地缓存（`chat_friends` 表存不下加密岗位 id），所以点开时向
-    // Boss 现取一次会话列表补齐——等价于用户手点「刷新」，且只在这一行缺岗位时发生。
+    // 首屏来自本地缓存（chat_friends 存不下加密岗位 id），点开时向 Boss 现取一次补齐。
     const live = await chatFriends();
     const hit = live.items.find((f) => f.uid === friend.uid);
     const known = (hit?.job_id ?? '').trim();
@@ -585,7 +506,6 @@ async function openFriendDetail(uid: string): Promise<void> {
   let jobId = friendJobId(friend);
   try {
     if (jobId === '') {
-      // 会话行带着加密岗位 id：点开就去详情页补抓一次（有 JD 才能看详情、才能写话术）。
       note.value = '正在读取岗位详情…';
       jobId = await ensureFriendJob(friend);
       if (jobId === '') {
@@ -614,10 +534,7 @@ function closeFriendDetail(): void {
   detailJob.value = null;
 }
 
-/**
- * 抽屉底部单条动作：与概览页共用同一批命令（载荷 `{args:{jobIds}}`）。
- * 本页没有列表快照要刷，动作成功后只关抽屉 + 一句提示。
- */
+/** 抽屉底部单条动作：与概览页共用命令（载荷 `{args:{jobIds}}`）；成功只关抽屉 + 一句提示。 */
 async function onFriendDetailAct(action: DetailAct, jobId: string): Promise<void> {
   if (jobId === '') return;
   const ids = [jobId];
@@ -658,15 +575,12 @@ async function send(): Promise<void> {
   if (friend === null || !canSend(draft.value, sending.value)) return;
   const text = draft.value.trim();
   sending.value = true;
-  // 只有发给「卡片打招呼的那位 Boss」时才带岗位 id，后端据此只标记这一个岗位已投递。
-  // 在 try 外算：下面重建会话后的重发要用同一个值。
+  // 岗位 id 只在发给「卡片打招呼的那位 Boss」时带上（后端据此标记已投递）；在 try 外算，重建重发沿用同一值。
   const jobId = greetJob.value !== null && greetJob.value.uid === friend.uid ? greetJob.value.jobId : null;
   try {
-    // 发送前先验证登录态：只有已登录才真正发出，否则给出对应提示。
-    // sidecar 未启动时 loginStatus 本身会抛错：同样视为「浏览器未连接」，不落入「发送失败」。
+    // 发送前验证登录态；sidecar 未启动时 loginStatus 抛错也视为「浏览器未连接」。
     const st = await loginStatus('boss').catch(() => ({ state: 'unknown' as const }));
     if (st.state !== 'logged_in') {
-      // 口径同 `onAutoToggle`：一律说「浏览器未连接：请先登录」。
       note.value = '浏览器未连接：请先登录';
       return;
     }
@@ -678,7 +592,6 @@ async function send(): Promise<void> {
     ], messages.value);
     draft.value = '';
     note.value = '消息已发送';
-    // 左侧那一行就地改成「我刚发了这句」：副行文字 + `[送达]` 立刻出现，不必等重拉列表。
     bumpRow(friend.uid, outgoing);
     // 已用掉这次岗位标记：之后再发给同一 Boss 不得重复标记。
     if (jobId !== null) greetJob.value = null;
@@ -688,8 +601,7 @@ async function send(): Promise<void> {
     const text = errText(e);
     const moved = await rebindDeadSession(friend, text);
     if (moved !== null) {
-      // 会话 uid 变了（旧 uid 在 Boss 上已经不存在）：选中态换到新 uid，再用新 uid 发一次。
-      // 只重发这一层，`jobId` 沿用本次算出的值——重走 `send()` 会把岗位标记丢掉。
+      // 会话 uid 变了：换到新 uid 再重发一次（jobId 沿用本次算出的值，重走 send() 会丢岗位标记）。
       ui.value = pickFriend(ui.value, moved.uid);
       try {
         const reply = await chatSend(moved.uid, text, jobId);
@@ -723,8 +635,7 @@ async function sendGreet(): Promise<void> {
   const text = g.text.trim();
   if (text === '') return;
   sendingGreet.value = true;
-  // 岗位 id 两个来源：从概览页卡片打招呼时后端记在 `greetJob`（会话可能还是占位行，
-  // 身上没有 `job_id`），从聊天页对已有会话打招呼时用 `friend.job_id`。
+  // 岗位 id 两个来源：概览页卡片打招呼记在 greetJob（占位行无 job_id），已有会话用 friend.job_id。
   const jobId =
     greetJob.value !== null && greetJob.value.uid === friend.uid
       ? greetJob.value.jobId
@@ -758,10 +669,8 @@ async function sendGreet(): Promise<void> {
 }
 
 /**
- * 生成打招呼话术。`reply` 非空时走「根据 HR 回复生成」。`Friend` 里没有 `jd_text`，
- * JD 由后端按岗位 id 从库里取：优先概览页带过来的 `greetJob`，否则用这条会话自己
- * 精确关联的 `job_id`（`boss:<encryptJobId>`）。两者都没有就不带 JD 组提示词，回执
- * `jd_used=false`——**不再按公司名翻库**：同一家公司多个岗位必然挑错（用户 m00720）。
+ * 生成打招呼话术；`reply` 非空时按 HR 回复生成。
+ * JD 由后端按岗位 id 取（优先 greetJob，否则会话自身 job_id），两者皆无则不带 JD——不按公司名翻库（同公司多岗位必挑错）。
  */
 async function generateGreet(reply = ''): Promise<void> {
   const friend = talkableFriend.value;
@@ -769,7 +678,7 @@ async function generateGreet(reply = ''): Promise<void> {
   generating.value = true;
   try {
     greet.value = await greetDraft({
-      // 没有本地岗位时先补抓一次 JD：空 JD 写出来的话术必然不对（用户 m00833）。
+      // 没有本地岗位时先补抓一次 JD：空 JD 写出的话术必然不对。
       jobId:
         greetJob.value?.uid === friend.uid ? greetJob.value.jobId : await ensureFriendJob(friend),
       title: friend.title,
@@ -795,9 +704,7 @@ function regenerateGreet(): void {
 
 /** 当前 Boss 最近一条 HR 消息（`sender === 'hr'`）。没有或已撤回返回空串。 */
 const lastHrMessage = computed<string>(() => {
-  // 用 `?? []` 兜住 undefined：测试里 ChatDetach 可能拿到未传的 `messages`，
-  // 原来这里抛 `Cannot read properties of undefined (reading 'length')`，
-  // 被 Vue 记为「渲染期间未捕获错误」，长期污染测试输出。
+  // ?? [] 兜住 undefined：ChatDetach 测试可能不传 messages（曾因抛错污染测试输出）。
   const list = messages.value ?? [];
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const m = list[i];
@@ -820,9 +727,8 @@ function generateReply(): void {
 }
 
 /**
- * 输入框上方「AI 生成」：生成的句子**直接落进输入框**，不另开草稿框（右栏「生成回复」则留在
- * 草稿框等确认）。提示词三件套：Boss 回复上下文走 `aiReplyContext` 的 `reply` 字段；JD 由后端
- * 按公司名翻库拿整段；我的技能后端从配置画像取，前端不碰。
+ * 输入框上方「AI 生成」：句子直接落进输入框，不另开草稿框（右栏「生成回复」留在草稿框等确认）。
+ * 提示词：Boss 回复走 `aiReplyContext` 的 reply 字段；JD 与技能由后端取，前端不碰。
  */
 async function generateAiDraft(): Promise<void> {
   const friend = talkableFriend.value;
@@ -830,7 +736,6 @@ async function generateAiDraft(): Promise<void> {
   generating.value = true;
   try {
     const reply = await greetDraft({
-      // 同上：没有本地岗位时先补抓 JD，提示词才有正文可用。
       jobId:
         greetJob.value?.uid === friend.uid ? greetJob.value.jobId : await ensureFriendJob(friend),
       title: friend.title,
@@ -840,7 +745,6 @@ async function generateAiDraft(): Promise<void> {
       jd: '',
       reply: aiReplyContext(messages.value ?? []),
     });
-    // 同「生成打招呼」：回执一到就通知概览重读累计（空串回执也可能已经花掉了 token）。
     markTokensSpent();
     const text = reply.text.trim();
     if (text === '') {
@@ -885,30 +789,23 @@ function greetToDraft(): void {
   composeRef.value?.focus();
 }
 
-/**
- * 从概览页的「打招呼」方块过来：消费 greet-draft，
- * 按公司前缀找好友；找不到就插一条占位会话；预填话术并聚焦输入框（不自动发送）。
- */
+/** 从概览页「打招呼」过来：按公司前缀找好友，找不到插占位；预填话术并聚焦输入框（不自动发送）。 */
 function consumeGreetDraft(): void {
   const intent = takeGreetDraft();
   if (intent === null) return;
 
   const target = matchFriendByCompany(friends.value, intent.company);
-  // 1）入列：已有好友直接复用，否则插一条占位（手动打招呼新增，可移除）。
   let uid: string;
   if (target !== null) {
     uid = target.uid;
   } else {
-    // uid 后缀必须是**岗位 id**（`pending:<job.id>`）：`openSessionFor` 会把这段当作
-    // `chat_open` 的 jobId 去 Boss 上建会话，填公司名必然建不出来。
+    // uid 后缀必须是岗位 id（pending:<job.id>）：openSessionFor 拿它当 jobId 去 Boss 建会话，填公司名建不出来。
     const placeholder = pendingFriend(intent.jobId || intent.company, intent.company);
     friends.value = withPending(friends.value, placeholder);
     savePendingFriends(friends.value);
     uid = placeholder.uid;
   }
-  // 记住被点击的岗位，仅对该 Boss 生效：发送成功时只标记这一个岗位已投递。
   greetJob.value = { uid, jobId: intent.jobId };
-  // 2）展开聊天框 + 3）生成话术：复用 greetFor（它先 pick 展开，再 generateGreet）。
   void greetFor(uid);
 }
 
@@ -949,13 +846,9 @@ async function onAutoToggle(): Promise<void> {
   const action = toggleAction(autoPhase.value);
   try {
     if (action.kind === 'start') {
-      // 开始前先确认登录有效：自动投递只往**已有**会话里发消息，未登录时
-      // 既发不出去也不该去找浏览器（那正是「窗口无限打开」的来源）。
-      // 后端 `auto_greet_next` 也有同一道闸，这里是让用户当场看到原因。
+      // 开始前确认登录：未登录不找浏览器（避免「窗口无限打开」）；后端 auto_greet_next 有同一道闸。
       const st = await loginStatus('boss');
-      // `unknown` = 浏览器（sidecar）还没拉起来；`no_login` 等 = 连上了但没登录。
-      // 两种情况都要拦下来，但**说法不能一样**：库里还有登录标记时，
-      // 顶栏显示「已登录」，这时说「请先登录」等于让人去点已经写着已登录的按钮。
+      // unknown=浏览器没拉起；no_login 等=连上但没登录。说法必须不同：顶栏可能已显示「已登录」。
       if (!isLoggedIn(st.state)) {
         autoNote.value = st.state === 'unknown' && st.saved === true
           ? BROWSER_DETACHED_NOTE
@@ -970,8 +863,6 @@ async function onAutoToggle(): Promise<void> {
     } else {
       await autoGreetResume();
     }
-    // 唯一的状态请求来源：心跳（60~90 秒随机）。开始 / 暂停 / 继续都只是
-    // 「立刻主动请求一次」，读到的快照里 `next_at_ms` 到期就发那一条。
     await beat?.start();
   } catch (e) {
     onAutoNote(`自动投递操作失败：${errText(e)}`);
@@ -1004,41 +895,31 @@ function onResize(): void {
 function onKeydown(ev: KeyboardEvent): void {
   if (ev.key !== 'Escape') return;
   if (!ui.value.chatOpen) return;
-  // Esc 分层：一次 keydown 只关最上面那一层。
-  // 决策记录 / 配置 / 岗位抽屉 / 敏感库开着时，这层不出手（优先级表单源在
-  // `lib_ui/overlay-stack.ts`，四个消费方共用，不在各自文件里抄选择器）。
+  // Esc 分层：一次 keydown 只关最上层；更高层浮层开着时这层不出手（优先级表在 overlay-stack.ts）。
   if (hasHigherOverlay('chat')) return;
   ev.stopPropagation();
   close();
 }
 
 /**
- * 登录态订阅：登录成功后「未登录 / 浏览器未连接」提示必须消失，直到再次未登录才重现。
- * `beat.start()` 只在挂载、开始投递、发消息时各读一次登录态，之后没人去清，所以由后端
- * `login-state` 旁路推送在这里收口。非 Tauri 环境 `listenLoginState` 返回 no-op。
+ * 登录态订阅：登录成功后「未登录/浏览器未连接」提示必须消失，由后端 login-state 旁路推送在这里收口。
+ * beat.start() 只在挂载/开始投递/发消息时读登录态，之后靠此订阅清提示；非 Tauri 环境为 no-op。
  */
 async function onLoginState(payload: { platform?: string; state: string }): Promise<void> {
-  // watcher 每 500ms 读一次快照，**只在值真的变了**才播；`unknown` 是降级值（sidecar 不在线
-  // 读不到快照），会话抖起来会播出一串 unknown → waiting → unknown，每一次都白跑一遍下面这套
-  // 流程。所以先按「已知态」过滤：未知态不是结论，不该驱动任何后续动作。
+  // watcher 只在值真变时播；unknown 是降级值，抖动会白跑流程，先按已知态过滤。
   if (!isKnownState(payload.state)) return;
-  // 只有「从没登录」或「登录态真的变了」才值得动状态机：同态重复推送直接返回。
   if (payload.state === lastLoginState) return;
   lastLoginState = payload.state;
-  // 登录态确认变化 → 清掉登录类提示（`waiting` / `logged_in` / `closed` 都说明浏览器已经能
-  // 答话）。只清登录类，不能连「发送失败：……」一起抹掉——那是与登录无关的真错误。
+  // 登录态确认变化 → 只清登录类提示，不抹与登录无关的真错误。
   const clearedNote = isSessionNote(note.value);
   const clearedAuto = isSessionNote(autoNote.value);
   if (clearedNote) note.value = '';
   if (clearedAuto) autoNote.value = '';
-  // 广播已消费：回执给后端，全员回话后它就不再每 5 秒补发。
-  // 放在清理之后、开表之前：开表可能重试几秒，没必要让后端陪着等。
-  // 平台优先取事件里的原值，缺了才退回本页写死的 'boss'，免得确认对不上轮次。
+  // 广播已消费：回执给后端，全员回话后不再每 5 秒补发；放在清理之后、开表之前。
+  // 平台优先取事件原值，缺了退回 'boss'，免得确认对不上轮次。
   void loginAck(payload.platform ?? 'boss', payload.state);
   if (isLoggedIn(payload.state)) {
-    // 重新开表：`start()` 会再读一次登录态，但它读不到时会**立刻把引导语写回来**。广播不是
-    // 可靠传输（订阅晚于广播 / WebView 在后台丢事件都会白丢），所以这里带确认：开表成功且提示
-    // 确实清掉才算办成，否则退避重试，最多 3 次。
+    // 广播不是可靠传输（订阅晚于广播/后台丢事件都白丢）：开表带确认，成功且提示清掉才算办成，最多重试 3 次。
     await withLoginAck(
       async () => {
         if (disposed) return true;
@@ -1065,11 +946,7 @@ async function onLoginState(payload: { platform?: string; state: string }): Prom
   if (beat !== null) await beat.start();
 }
 
-/**
- * 这条提示是不是「登录类」（未登录 / 浏览器未连接 / 浏览器未启动）。判据用文案前缀而不是
- * 错误码：引导语都是前端常量，登录成功后要成对清掉，但不能误伤其它错误。新增文案时加进
- * `LOGIN_NOTE_PREFIXES`。
- */
+/** 判据用文案前缀而非错误码：登录成功后成对清掉登录类提示、不误伤其它错误；新增文案加进 `LOGIN_NOTE_PREFIXES`。 */
 const LOGIN_NOTE_PREFIXES: readonly string[] = [
   '浏览器未连接',
   '浏览器未启动',
@@ -1079,25 +956,18 @@ const LOGIN_NOTE_PREFIXES: readonly string[] = [
 
 function isSessionNote(text: string): boolean {
   const t = text.trim();
-  // `needsSession` 兜的是「尚未启动 / 没有会话」这类 sidecar 文案：它们同样是
-  // 「浏览器没连上」，登录成功后必须一起消失。
+  // needsSession 兜「尚未启动/没有会话」这类 sidecar 文案，登录成功后必须一起消失。
   if (needsSession(t)) return true;
   return LOGIN_NOTE_PREFIXES.some((p) => t.startsWith(p));
 }
 
-/**
- * 上一次**确认**过的登录态（只记已知态）。用来挡住重复推送与 `unknown` 抖动，否则会白跑一遍
- * 「重开心跳」，表现为 `login_status` 刷屏。空串 = 还没收到过任何已知态。
- */
+/** 上一次确认过的登录态（只记已知态），挡重复推送与 unknown 抖动；空串=未收到过。 */
 let lastLoginState = '';
 
 /** 重试是否在跑：只挡重复点击，不锁其它交互。 */
 const checkingBrowser = ref(false);
 
-/**
- * 只读一次登录态：不拉浏览器、不发起登录，纯粹确认「连上了没 / 登录还在不在」。
- * 连上了就清掉登录类提示并让心跳重新开表；仍连不上就把原因写成最新的一句。
- */
+/** 只读一次登录态（不拉浏览器不登录）；连上清登录类提示并重开心跳，连不上把原因写成最新一句。 */
 async function retryBrowserCheck(): Promise<void> {
   if (checkingBrowser.value) return;
   checkingBrowser.value = true;
@@ -1145,16 +1015,13 @@ onMounted(() => {
   overlayRoot.value = document.querySelector('#app-overlay-root');
   window.addEventListener('resize', onResize);
   window.addEventListener('keydown', onKeydown);
-  // 首帧先把已存在的草稿渲染出来（可能来自本页内的「生成打招呼」往返）；
-  // 从概览页传过来的意图随后消费。
+  // 首帧先渲染已有草稿；概览页传来的意图随后消费。
   const pendingDraft = peekGreetDraft();
   void (async () => {
     // 挂载是被动加载：不允许自动拉起浏览器（allowOpenSession 缺省 false）。
     await loadFriends();
     consumeGreetDraft();
-    // 心跳只受登录限制：已登录就开表（不论自动投递是否在跑），
-    // 未登录 / 浏览器未连接则不开表，只给一句引导。这句引导随后由
-    // `subscribeLoginState` 在真的登录成功时清掉。
+    // 心跳只受登录限制：未登录不开表、只给引导，登录成功后由 subscribeLoginState 清掉。
     beat = startHeartbeat({
       onStatus(st) {
         autoStatus.value = st;
@@ -1169,11 +1036,8 @@ onMounted(() => {
     });
     await beat.start();
     await subscribeLoginState();
-    // 开表后若仍未登录，`beat.start()` 已把引导语写进 `note`/`autoNote`；
-    // 之后登录成功由 `onLoginState` 收到广播清掉，不再起轮询兜底。
-    // 后台已在跑的投递必须当场显示「暂停」。只在**一点都没读到**时补读：
-    // `beat.start()` 成功时已经调过 `autoGreetStatus` 并 `onStatus` 了，
-    // 这里再打一发就是同一毫秒里的第二次请求。
+    // 开表后仍未登录时引导语已由 beat.start() 写好，登录成功由 onLoginState 清掉，不起轮询兜底。
+    // 只在一点都没读到时补读状态：beat.start() 已调过 onStatus，再打就是同一毫秒的第二发。
     if (beat.lastStatus() === null) {
       try {
         autoStatus.value = await autoGreetStatus();
@@ -1223,8 +1087,7 @@ watch(
     emit('chat-open', open);
     if (!open) return;
     const friend = activeFriend.value;
-    // 别抢在 pick() 前面再拉一次：pick() 自己会拉，这里只补「收起后又重开」那一档。
-    // 少了这个守卫，点开会连发两条 chat_messages，那条会话若已失效就会重建两次会话。
+    // 只补「收起后又重开」那一档（pick 自己会拉）：少此守卫会连发两条 chat_messages、可能重建两次会话。
     if (loadingMessages.value) return;
     if (feedUid.value !== friend?.uid) return;
     if (friend !== null && messages.value.length === 0) void loadMessages(friend.uid);
@@ -1278,7 +1141,7 @@ defineExpose({
       @toggle="onAutoToggle"
       @stop="onAutoStop"
     />
-    <!-- 待投递/已投递：紧贴自动投递条下方另起一行（原先挤在列表头里，被「刷新」挤掉）。 -->
+    <!-- 待投递/已投递：紧贴自动投递条下方另起一行。 -->
     <div v-if="autoBarLocation === 'rail'" class="rail-counts" data-testid="auto-apply-counts">
       <span data-testid="auto-apply-pending">待投递 <b>{{ autoStatus.pending }}</b></span>
       <span data-testid="auto-apply-done">已投递 <b>{{ autoStatus.sent }}</b></span>
@@ -1308,13 +1171,9 @@ defineExpose({
       CHAT_STATE_ANNOUNCE_TEXT
     }}</span>
 
-    <!-- 两条瞬态提示行：发送失败 / 会话启动的反馈依赖它。
-         展开态不渲染这条，对话框里的 #notices 会再渲染一份同源提示，两处必须**互斥**——
-         ChatDetach 收起时用 [hidden] 改成零宽盒（motion.css）而不是 display:none，不互斥时
-         两份会落在同一屏上，看起来就是同一句提示出现了两次。 -->
+    <!-- 两条瞬态提示行；展开态不渲染这条，对话框 #notices 再渲染同源一份，两处必须互斥（收起态用 [hidden] 零宽盒而非 display:none）。 -->
     <template v-if="!ui.chatOpen">
-      <!-- 「已是最新消息」不再出现在列表头顶（用户要求撤掉那条灰条），
-           也不落到下面这条红底瞬态条上（`freshNote` 在这里只负责让位）。 -->
+      <!-- freshNote 在这里只负责让位：「已是最新消息」不落在列表头顶的红条上。 -->
       <div
         v-if="note !== '' && freshNote === ''"
         class="cfg-hint chat-note"
@@ -1332,10 +1191,7 @@ defineExpose({
           @click="retryBrowserCheck"
         >{{ checkingBrowser ? '检查中…' : '重试' }}</button>
       </div>
-      <!-- `onAutoNote` 会把同一句话同时写进 `note` 与 `autoNote`（那一行是给对话框
-           #notices 与右栏共用一份来源），所以这里必须去重：内容相同时只留上面那条，
-           否则右栏会上下并排出现两条一模一样的提示。去重口径见 `extraNote`：
-           不只是「一模一样」，登录/连接类说同一件事的两句话也只留一条。 -->
+      <!-- onAutoNote 把同一句写进 note 与 autoNote（两处共用来源），必须去重：相同或同义（登录/连接类）只留一条，口径见 extraNote。 -->
       <div
         v-if="extraNote !== ''"
         class="cfg-hint chat-note"
@@ -1422,8 +1278,7 @@ defineExpose({
       @discard-greet="greet = null"
     >
       <template #notices>
-        <!-- 顶部只挂真错误（红条）：右栏的 note / autoNote 在对话框展开时看不到，这里同源再渲染一份。
-             灰色说明不占顶部，见下方 #footer。 -->
+        <!-- 顶部只挂真错误（红条）：右栏的 note / autoNote 对话框展开时看不到，这里同源再渲染一份；灰色说明见 #footer。 -->
         <div v-if="topNote !== '' || extraNote !== ''" class="detach-notes">
           <div
             v-if="topNote !== ''"
@@ -1461,9 +1316,7 @@ defineExpose({
         </div>
       </template>
       <template #footer>
-        <!-- 消息流末尾的说明条：不住在输入框上方，
-             而是跟着内容走、紧接最后一条气泡，灰色小字居中。
-             这是「已是最新消息」唯一的落点。 -->
+        <!-- 消息流末尾说明条：紧接最后一条气泡灰色小字居中，是「已是最新消息」唯一落点。 -->
         <div v-if="bottomNote !== ''" class="detach-hint" data-testid="chat-detach-hint">{{ bottomNote }}</div>
       </template>
       <template #compose>

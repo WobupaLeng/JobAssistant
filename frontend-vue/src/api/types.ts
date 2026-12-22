@@ -1,7 +1,6 @@
 /**
- * 契约类型：与 `backend-tauri/src/commands_*.rs` 的结构体逐一对应。
- * 字段名必须与 Rust 侧 serde 输出**逐字一致（蛇形）**；只有 `invoke` 的入参用驼峰
- * （AGENTS.md C3），DTO 不做任何大小写转换——多一层转换就多一处静默失效。
+ * 契约类型：与 backend-tauri/src/commands_*.rs 的结构体逐一对应。
+ * DTO 字段名与 Rust serde 输出逐字一致（蛇形）；只有 invoke 入参用驼峰（C3），不做任何转换。
  */
 
 import type { Job } from '../lib_ui/job';
@@ -19,8 +18,8 @@ export interface AppInfo {
 }
 
 /**
- * `get_scoring_spec()` 的返回。**前端禁止硬编码满分与门槛**（AGENTS.md C10），
- * 真实值必须来自本命令；`0 / 0` 只是拿到 spec 之前的占位。
+ * get_scoring_spec() 的返回。前端禁止硬编码满分与门槛（C10），真实值必须来自本命令；
+ * 0 / 0 只是拿到 spec 之前的占位。
  */
 export interface ScoringSpec {
   score_max: number;
@@ -28,12 +27,11 @@ export interface ScoringSpec {
 }
 
 /**
- * `list_jobs` 的参数。页签 `tab` 一给就覆盖 `status` + `include_rejected` +
- * `rejected_only`（三者语义互斥）。`undefined` 字段由 `api/invoke.ts` 的 `prune` 丢掉——
- * 命令层 `Option<T>` 没有 `#[serde(default)]`，显式 `null` 会被判成缺 key。
+ * list_jobs 参数：tab 一给就覆盖 status + include_rejected + rejected_only（三者互斥）。
+ * undefined 字段由 invoke 的 prune 丢掉——显式 null 会被判成缺 key（Option 无 serde(default)）。
  */
 export interface ListJobsArgs {
-  /** 状态：`pending` / `delivered` / `rejected`（旧版 `listTab`） */
+  /** 状态：`pending` / `delivered` / `rejected` */
   status?: string | null;
   platform?: string | null;
   min_score?: number | null;
@@ -67,8 +65,8 @@ export interface LlmStatus {
 }
 
 /**
- * `score_job` / `passes_threshold` 的入参。命令层带 `rename_all = "snake_case"`，
- * 所以**键名一律蛇形**；驼峰写法只靠 `alias` 兜住，不必依赖。
+ * score_job / passes_threshold 入参：键名一律蛇形（命令层 rename_all = "snake_case"）；
+ * 驼峰写法只靠 alias 兜住，不必依赖。
  */
 export interface ScoreArgs {
   company: string;
@@ -105,8 +103,8 @@ export interface ScrapeProgress {
 }
 
 /**
- * 抓取事件流的一帧（`scrape_drain` 的单条增量），Rust 侧是 `tag = "kind"` 的判别联合。
- * `job.score` 是 `Option<u8>`：未打分 / 被否决的岗位给 `null`，不是 0。
+ * 抓取事件流的一帧（scrape_drain 单条增量），Rust 侧是 tag = "kind" 判别联合。
+ * job.score 是 Option<u8>：未打分/被否决给 null，不是 0。
  */
 export type ScrapeUpdate =
   | { kind: 'job'; summary: string; accepted: boolean; score: number | null }
@@ -116,6 +114,19 @@ export type ScrapeUpdate =
   | { kind: 'malformed'; line: string }
   | { kind: 'exited'; code: number }
   | { kind: 'restarted'; pid: number };
+
+/**
+ * scrape_start 入参：必须包一层 { args }（C2）；键名一律驼峰（后端 snake_case + 驼峰 alias）。
+ * useExpectations 缺省即 false，但调用方应始终发显式布尔；大模型开关已移除（打分通道由配置页 score_mode 决定）。
+ */
+export interface ScrapeArgs {
+  platform: string;
+  keywords: readonly string[];
+  maxJd: number;
+  minScore: number;
+  /** 本次抓取是否按求职期望搜索（后端 `use_expectations`，alias `useExpectations`）。 */
+  useExpectations?: boolean;
+}
 
 /** `scrape_start()` 的返回。 */
 export interface ScrapeReply {
@@ -135,34 +146,22 @@ export interface Friend {
   last_time: string;
   unread: number;
   avatar: string;
-  /**
-   * 最后聊天时刻（毫秒），列表排序只看它。DOM 兜底路径取不到时间时为 `null`。
-   */
+  /** 最后聊天时刻（毫秒），列表排序只看它；DOM 兜底取不到时为 null。 */
   last_ts?: number | null;
   /**
-   * 最后一条消息是不是我发的。`null`/缺省 = `fromId` 没给，**不知道**谁发的：
-   * 副行不加状态词，也不判未读（见 `chat-read.ts` 的 `isUnreadRow`）。
+   * 最后一条是不是我发的。null/缺省 = fromId 没给，不知道谁发的：
+   * 副行不加状态词，也不判未读（chat-read.ts 的 isUnreadRow）。
    */
   last_from_me?: boolean | null;
-  /**
-   * 我发的最后一条的送达态：`1` 已送达、`2` 已读。
-   * 对方发的消息恒为 `0`，前端不渲染任何状态词。
-   */
+  /** 我发的最后一条送达态：1 已送达、2 已读；对方发的恒 0，前端不渲染状态词。 */
   last_status?: number;
-  /**
-   * 这条会话对应的岗位 id（库里 `job_queue.job_id`，形如 `boss:xxx`），由后端从库里补上。
-   * uid 失效时靠它重新点「立即沟通」把会话接回来。
-   */
+  /** 会话对应的岗位 id（job_queue.job_id，形如 boss:xxx），后端从库里补上；uid 失效时靠它接回会话。 */
   job_id?: string | null;
-  /**
-   * Boss 会话行自带的岗位加密 id。抓取侧入库的 `job_queue.job_id` 就是
-   * `boss:<encryptJobId>`，后端用它精确补 `job_id`；补不到就没有关联岗位。
-   */
+  /** Boss 会话行自带的岗位加密 id：入库 job_queue.job_id 就是 boss:<encryptJobId>，后端用它精确补 job_id。 */
   encrypt_job_id?: string | null;
   /**
-   * 前端本地标记：这条会话是**本机新建**的（`chat_open` 换来的真实 uid），远程列表还没收录，
-   * Rust 不写也不读。`chat_open` 给的是地址里的**加密 uid**，好友列表给的是**数字 uid**，
-   * 两个 id 空间不重叠；只按 uid 合并会让这条刚建好的会话被下一次刷新整条吃掉。
+   * 前端本地标记：本机新建的会话（chat_open 换来的真实 uid），Rust 不写也不读。
+   * chat_open 给加密 uid、好友列表给数字 uid，两个 id 空间不重叠；只按 uid 合并会让新会话被刷新整条吃掉。
    */
   local_only?: boolean;
 }
@@ -174,8 +173,8 @@ export interface ChatMessage {
   msg_id: string;
   recalled: boolean;
   /**
-   * 前端本地临时 id，只给**乐观气泡**用：没有它时列表 key 只能退回数组下标，
-   * 远程结果一到就整表重 diff。由 `seedLocalMsgIds` 补，后端不认也不回传。
+   * 前端本地临时 id，只给乐观气泡用：没有它列表 key 退回数组下标，远程结果一到整表重 diff。
+   * 由 seedLocalMsgIds 补，后端不认也不回传。
    */
   local_id?: string;
 }
@@ -239,18 +238,15 @@ export interface SensitiveRecord {
   kind: string;
 }
 
-/**
- * 敏感库一页。`total` 是**按当前筛选条件**的总数，不是全库总数，
- * 抽屉标题「敏感库 N 条」用的就是它。
- */
+/** 敏感库一页：total 是按当前筛选条件的总数，不是全库总数（抽屉标题用它）。 */
 export interface SensitivePage {
   items: SensitiveRecord[];
   total: number;
 }
 
 /**
- * 抓取筛选面板的默认条件入参（`set_scrape_defaults` 的 `args`）。
- * **只提交变化过的字段**：缺席的键在 Rust 侧是 `None`（= 不动）。键名一律驼峰。
+ * 抓取筛选默认条件入参（set_scrape_defaults 的 args）：只提交变化过的字段，
+ * 缺席的键在 Rust 侧是 None（= 不动）。键名一律驼峰。
  */
 export interface ScrapeDefaultsArgs {
   city?: string;
@@ -272,8 +268,8 @@ export interface ScrapeDefaultsArgs {
 }
 
 /**
- * `get_app_config()` 的返回。**没有 `api_key` 字段**：密钥只落库，只以 `api_key_hint`
- * 回传；保存时没动密钥框就别带 `api_key`，带了掩码也会被后端跳过。
+ * get_app_config() 返回。没有 api_key 字段：密钥只落库，只以 api_key_hint 回传；
+ * 保存时没动密钥框就别带 api_key，带了掩码也会被后端跳过。
  */
 export interface AppConfigReply {
   base_url: string;
@@ -306,8 +302,8 @@ export interface AppConfigReply {
   tokens_greet: number;
   tokens_score: number;
   /**
-   * 抓取筛选面板上次用过的条件。一个都没配过时是 `{}`，但缺省字段时可能是 `null`，
-   * 所以读取方一律「当对象展开，非对象就当空」，不要直接点属性。
+   * 抓取筛选面板上次用过的条件。没配过时是 {}，缺省字段时可能是 null：
+   * 读取方一律「当对象展开，非对象就当空」，不要直接点属性。
    */
   scrape_defaults: Record<string, unknown> | null;
 }
@@ -335,8 +331,8 @@ export interface LimitReply {
 }
 
 /**
- * `list_decisions()` 的一行。`old_score` / `new_score` 是后加的补列，更早的行两列为
- * `null`，界面按「无分数变化」渲染（不要显示 `0 → 0`）。
+ * list_decisions 一行。old_score / new_score 是后加补列，更早的行两列为 null：
+ * 界面按「无分数变化」渲染，不要显示 0 → 0。
  */
 export interface DecisionRecord {
   id: number;
@@ -362,8 +358,8 @@ export interface LogRow {
 }
 
 /**
- * `list_logs(since)` 的返回：条目 + **本次游标**。调用方必须存下 `now` 并在下次作为
- * `since`；后端按 `>=` 比较（闭区间），游标那一毫秒会重送一次，由界面多重集去重消化。
+ * list_logs(since) 返回：条目 + 本次游标。调用方必须存下 now 并在下次作为 since；
+ * 后端按 >= 比较（闭区间），游标那一毫秒会重送一次，由界面多重集去重消化。
  */
 export interface LogsReply {
   items: LogRow[];
@@ -431,8 +427,8 @@ export interface RemoveReply {
 }
 
 /**
- * 自动投递：一次 `auto_greet_next` 的结果。后端是**无定时器的状态机**，每调一次最多
- * 发一条，前端按回执里的 `next_at_ms` 安排下一次（节奏属业务规则，前端**不得**自己算）。
+ * 自动投递一次 auto_greet_next 的结果。后端是无定时器的状态机，每调一次最多发一条，
+ * 前端按回执 next_at_ms 安排下一次（节奏属业务规则，前端不得自己算）。
  */
 export interface AutoNextReply {
   /** 本次是否真的发出去了 */
@@ -472,8 +468,8 @@ export interface AutoStatusReply {
 }
 
 /**
- * `rescore_jobs` 的参数。后端一次只处理 `limit` 条并回 `next_cursor`，调用方必须循环到
- * `has_more === false`。`after_job_id` 的 `null` 表示从头开始，且必须**真的发出去**（不 prune）。
+ * rescore_jobs 参数：后端一次处理 limit 条并回 next_cursor，调用方必须循环到 has_more === false。
+ * after_job_id 的 null 表示从头开始，且必须真的发出去（不 prune）。
  */
 export interface RescoreArgs {
   after_job_id?: string | null;
@@ -507,10 +503,8 @@ export interface RescoreChange {
 export type { Job as JobDto };
 
 /**
- * 公司搜索结果里的一条岗位（`company_jobs` 的返回项）。
- *
- * 只含界面要显示的字段：JD 正文不随搜索结果下发（一次几十条太长），
- * 用户点「查看 JD」时才由 `company_job_preview` 单独读一次。
+ * 公司搜索结果里的一条岗位（company_jobs 返回项），只含界面要显示的字段：
+ * JD 正文不随搜索结果下发，点「查看 JD」时才由 company_job_preview 单独读一次。
  */
 export interface CompanyJobItem {
   /** Boss 加密岗位 id，不带 `boss:` 前缀 */

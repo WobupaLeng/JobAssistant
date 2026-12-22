@@ -12,7 +12,7 @@ export type Opt = readonly [code: string, name: string];
 // 再按省级展开全量。两层数据必须互相包含，由 tests/options.test.ts 守着。
 export { CITIES } from './data/cities';
 
-/** 城市默认值（旧版 `useState('101280600')`）。 */
+/** 城市默认值。 */
 export const CITY_DEFAULT = '101280600';
 
 // ---------------------------------------------------------------- 薪资（6 + 自定义）
@@ -25,7 +25,7 @@ export const SALARY_OPTIONS: readonly Opt[] = [
   ['sal:30-9999', '30K以上'],
 ];
 
-/** 自定义薪资的上界哨兵：`high >= 9000` 显示成「{low}K以上」（旧版 `App.tsx:1678`）。 */
+/** 自定义薪资的上界哨兵：high >= 9000 显示成「{low}K以上」。 */
 export const SALARY_OPEN_HIGH = 9999;
 
 // ---------------------------------------------------------------- 经验（7）
@@ -79,7 +79,7 @@ export const JOB_TYPE_OPTIONS: readonly Opt[] = [
   ['1903', '实习'],
 ];
 
-/** 职位类型默认值（旧版 `useState('1901')`）。 */
+/** 职位类型默认值。 */
 export const JOB_TYPE_DEFAULT = '1901';
 
 // ---------------------------------------------------------------- 行业（18）
@@ -106,8 +106,7 @@ export const INDUSTRY_OPTIONS: readonly Opt[] = [
 
 // ---------------------------------------------------------------- 工作制（4）
 //
-// 字段名是 `value` 不是 `code`（SPEC 3.9 特意点出），这里用带名字的结构体，
-// 免得调用方把 `value` 当成编码理解。
+// 字段名是 value 不是 code：用带名字的结构体，免得调用方把 value 当成编码理解。
 export interface ValueOpt {
   value: string;
   name: string;
@@ -152,7 +151,7 @@ export const PLATFORMS: readonly PlatformOpt[] = [
   { id: 'boss', name: 'Boss直聘', ready: true },
 ];
 
-/** 平台 id → 显示名。找不到时原样回显 id（旧版 `platformName`）。 */
+/** 平台 id → 显示名。找不到时原样回显 id。 */
 export function platformName(id: string): string {
   const hit = PLATFORMS.find((p) => p.id === id);
   return hit ? hit.name : id;
@@ -167,22 +166,21 @@ export const RECOMMEND_KEYWORDS: readonly string[] = [
   'Java开发工程师',
 ];
 
-/** 排除关键词的 textarea 占位（旧版 `App.tsx:1802`）。 */
+/** 排除关键词的 textarea 占位（逐字）。 */
 export const EXCLUDE_PLACEHOLDER =
   '外包 驻场 兼职 日薪 跨境 外贸 金融 银行 证券 区块链 Web3 985 211 硕士 博士 销售 产品经理 总监';
 
-/** 排除关键词默认值（旧版 `DEFAULT_EXCLUDE`，`App.tsx:212`）。 */
+/** 排除关键词默认值（逐字）。 */
 export const DEFAULT_EXCLUDE =
   '外包,驻场,人力,兼职,跨境,金融,银行,证券,区块链,Web3,985,211,硕士,博士,销售';
 
-/** 翻页次数的默认值与取值范围（旧版 `useState(3)`、`min={1} max={20}`）。 */
+/** 翻页次数的默认值与取值范围。 */
 export const MAX_PAGES_DEFAULT = 3;
 export const MAX_PAGES_MIN = 1;
 export const MAX_PAGES_MAX = 20;
 
 /**
- * 把选项值转成可安全放进 `data-testid` 的片段：`:` `/` `\` 空格 统一换成 `-`，
- * 例如 `sal:8-12` → `sal-8-12`。
+ * 把选项值转成可安全放进 data-testid 的片段：: / \ 空格 统一换成 -，如 sal:8-12 → sal-8-12。
  */
 export function tidSafe(code: string): string {
   let out = '';
@@ -193,8 +191,7 @@ export function tidSafe(code: string): string {
 }
 
 /**
- * 薪资档位 → 显示名。常量表里查得到就用表里的，
- * 自定义档按旧版规则：`high >= 9000` 显示「{low}K以上」。
+ * 薪资档位 → 显示名。常量表里查得到就用表里的，自定义档：high >= 9000 显示「{low}K以上」。
  */
 export function salaryLabel(code: string): string {
   const hit = SALARY_OPTIONS.find(([c]) => c === code);
@@ -216,7 +213,7 @@ export function isCustomSalary(code: string): boolean {
 
 /**
  * 由「下限 / 上限」两个输入产出薪资编码：上限留空或 ≤ 下限 → 「{low}K以上」（哨兵 9999）；
- * 两个都空 → `null`。
+ * 两个都空 → null。
  */
 export function salaryCode(low: string, high: string): string | null {
   const lo = toU32(low);

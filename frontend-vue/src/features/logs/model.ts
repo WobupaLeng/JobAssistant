@@ -93,7 +93,7 @@ export const INITIAL_CURSOR: LogCursor = { afterSeq: 0, since: null };
 
 /**
  * 合并增量：只收 seq > afterSeq 的新行，按时间**正序**（同毫秒按 seq 正序）。
- * 正序即新行追加在底下；倒序会让每条新行把整屏往上顶，视线追不上。
+ * 内部正序喂 seq 游标；展示层（LogsPage）再翻转成最新在上（用户裁决 2026-12-22）。
  * 没有新行时返回旧数组的副本，不触发无谓重排。
  */
 export function mergeRunRows(

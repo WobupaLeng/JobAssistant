@@ -109,11 +109,8 @@ export function buildPatch(draft: ConfigDraft, stored: ConfigDraft): Record<stri
     const base = (stored[k] ?? '').trim();
     if (cur === base) continue;
     if (NUMBER_FIELDS.includes(k)) {
-      // 温度是数值键：后端 `set_app_config` 会把非字符串按 JSON 原样写库，
-      // 写成字符串 '0.8' 也能读，但让库里全是数字更干净、也更好比对。
-      // 清空 ≠ 恢复出厂：清空就是「不改」（返回 null），否则「把输入框全选删掉再保存」
-      // 会把出厂值当成一次改动重新写库，语义上属于凭空捏造一次写入。
-      // 要回出厂值请填数字；解析不出来的**绝不进 patch**，宁可少写一个键也不写 NaN。
+      // 温度是数值键：字符串也能读，但落库为数字更干净、更好比对。
+      // 清空 ≠ 恢复出厂：清空就是「不改」（进不了 patch）；解析不出的绝不进 patch，宁可少写也不写 NaN。
       const dflt =
         k === 'temperature' ? TEMPERATURE_DEFAULT_SCORE : TEMPERATURE_DEFAULT_GREET;
       const n = parseTemperature(cur, dflt);

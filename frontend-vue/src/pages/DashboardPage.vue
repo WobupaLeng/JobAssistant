@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 概览页：抓取条 + 筛选面板 + 岗位列表 + 最近事件。本页只做编排——进页拉一次 `list_jobs` /
- * `job_tab_counts` / `scrape_progress` / `get_scoring_spec` / `get_app_config`，之后
- * `job_tab_counts` 每 5 秒轮询（**只为页签数字**）。写：筛选只发 diff，批量标记走 `set_job_flag`，
- * 抓取走 `scrape_start` / `scrape_stop`。 */
+ * 概览页：抓取条 + 筛选面板 + 岗位列表 + 最近事件，只做编排。
+ * 进页拉一次 list_jobs / job_tab_counts / scrape_progress / get_scoring_spec / get_app_config，job_tab_counts 每 5 秒轮询（只为页签数字）。
+ * 写：筛选只发 diff，批量标记走 set_job_flag，抓取走 scrape_start / scrape_stop。
+ */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import AppErrorBar from '../components/AppErrorBar.vue';
 import CompanySearchPanel from '../components/CompanySearchPanel.vue';
@@ -97,7 +97,7 @@ import {
   searchKeywords,
   type FilterDraft,
 } from '../lib_ui/scrape-filter-model';
-import { loadDraft, loadKeywords, saveDraft, saveKeywords } from '../features/scrape/filter';
+import { loadDraft, loadKeywords, restoreToggles, saveDraft, saveKeywords } from '../features/scrape/filter';
 import { parseLogLevel } from '../lib_ui/logfmt';
 import { readInitialTheme, applyTheme } from '../lib_ui/theme';
 import {
@@ -172,9 +172,8 @@ function openFilter(): void {
 }
 
 /**
- * 关闭筛选抽屉：**当帧**先摘掉展开态让 `--drawer-dur` 的位移回程真的播出来，过渡结束再摘
- * 节点。反过来（先挂 `.is-closing` 播回程、过渡完才卸载）会让点击到卸载之间出现「点了没反应」
- * 的空窗，因为 transform 推回起点的那一帧眼睛看着是不动的。
+ * 关闭筛选抽屉：当帧先摘掉展开态让位移回程真的播出来，过渡结束再摘节点；
+ * 反过来会出现「点了没反应」的空窗（transform 推回起点那一帧看着不动）。
  */
 function closeFilter(): void {
   if (!filterOpen.value) return;
@@ -191,8 +190,7 @@ const minScore = ref<number | null>(null);
 const maxJd = ref(0);
 const config = shallowRef<AppConfigReply | null>(null);
 const tokensTotal = computed(() => config.value?.tokens_total ?? 0);
-/* 分项读数：只读既有 config 字段，零新增 invoke 形状。累加由后端 ADR-005 的 `bump_tokens`
- * 落库，前端只负责重读（见下方 `refreshTokens`）。 */
+/* 分项读数：只读既有 config 字段，零新增 invoke 形状；累加由后端 bump_tokens 落库，前端只重读。 */
 const tokensGreet = computed(() => config.value?.tokens_greet ?? 0);
 const tokensScore = computed(() => config.value?.tokens_score ?? 0);
 
@@ -200,10 +198,7 @@ const draft = ref<FilterDraft>(createDraft());
 const savedKnown = ref<Record<string, unknown>>({});
 const saving = ref(false);
 const filterNote = ref('');
-/**
- * 搜索关键词：进 `scrape_start.keywords`，**不进** `set_scrape_defaults`。
- * 后端不存这份，只能落本地，否则 F5 一次就清空。
- */
+/** 搜索关键词只进 scrape_start.keywords（后端不存这份），落本地兜底，否则 F5 一次就清空。 */
 const keywords = ref<string[]>(loadKeywords());
 const expects = shallowRef<readonly Expectation[]>([]);
 
@@ -219,9 +214,8 @@ const logPrimed = ref(false);
 
 const sensitiveOpen = ref(false);
 /**
- * 敏感库是否挂载：打开即挂，**关掉就立刻摘**。面板 teleport 在 `.app-shell` 之后、
- * `z-index: 61`，常驻 DOM 会让一块关掉的透明面板压住顶栏主题菜单 / 城市选择器；它自己排的
- * 收起回调又是个自由计时器，晚到一步就是「关了又弹回来」。
+ * 敏感库打开即挂、关掉立刻摘：常驻 DOM 会让一块关掉的透明面板（teleport 在 .app-shell 之后、
+ * z-index 61）压住顶栏主题菜单/城市选择器；它自排的收起回调晚到就是「关了又弹回来」。
  */
 const sensitiveMounted = ref(false);
 watch(sensitiveOpen, (open) => {
@@ -235,8 +229,7 @@ const sensitiveError = ref('');
 // 错误是**队列**：并发失败时一条都不丢（见 lib_ui/error-queue.ts）。
 const errors = ref<ErrorQueue>(EMPTY_QUEUE);
 
-// 岗位详情抽屉：打开的那一条按 job_id 单独缓存，不跟着列表分页窗口走——翻页 / 排序 / 过滤
-// 之后 `jobs` 里已经找不到它，直接查列表会得到「点了卡片什么都不出现」。
+// 详情抽屉那条按 job_id 单独缓存，不跟列表分页窗口走：翻页/排序/过滤后列表里已找不到它。
 const detail = ref<DetailState>(EMPTY_DETAIL);
 const detailJob = ref<Job | null>(null);
 
@@ -264,18 +257,12 @@ applyPalette(paletteId.value, currentTheme());
 const fontScaleId = ref<FontScaleId>(readFontScale());
 applyFontScale(fontScaleId.value);
 
-/**
- * 主题下拉面板的开合（主题 / 主题色 / 字号收成一枚按钮）。开关住在 `TopbarTail.vue`，
- * 这里只做转发：面板点外部关闭时它会 emit 一次 false，页面状态跟着回写。
- */
+/** 主题下拉面板开合（主题/主题色/字号收成一枚按钮）：开关住在 TopbarTail.vue，这里只回写状态。 */
 const themePanelOpen = ref(false);
 function onToggleThemePanelHandler(next: boolean): void {
   themePanelOpen.value = next;
 }
-/**
- * 面板里点「深色 / 浅色」：**直接用点中的那一档**，不能再反一次（按钮语义是「选哪个就是
- * 哪个」）。`flipTheme` 只服务于需要取反的场合，本页已无调用方。
- */
+/** 面板点「深色/浅色」直接用选中档，不再取反（flipTheme 已无调用方）。 */
 function onPickThemeMode(mode: 'dark' | 'light'): void {
   applyTheme(mode);
   themeLabel.value = mode === 'dark' ? '深色' : '浅色';
@@ -291,10 +278,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 /** 上一次看到的「已入库条数」；`null` = 还没基线（首帧只记基线，不补行）。 */
 let insertedSeen: number | null = null;
 
-/**
- * 打分方式与初筛线都落 `app_config`（`score_mode` / `llm_prefilter`，两者都在
- * 后端 `WRITABLE_KEYS` 里，走 `set_app_config` 即可，不走 `set_limit`）。
- */
+/** 打分方式与初筛线落 app_config（score_mode / llm_prefilter 都在后端 WRITABLE_KEYS 里），走 set_app_config 不走 set_limit。 */
 const scoreMode = ref<'rule' | 'llm'>('rule');
 const llmPrefilter = ref(LLM_PREFILTER_DEFAULT);
 const segs = computed(() => scoreModeSegs(scoreMode.value));
@@ -330,8 +314,8 @@ const state = computed(() => buttonState(progress.value.running, pausedByUser.va
 // ---------------------------------------------------------------- 错误
 
 /**
- * 记一条错误进队列。`retry` 给出时，错误条上多一个「重试」按钮。
- * 队列上限与去重都在 `pushError` 里（纯函数），这里不做判断。
+ * 记一条错误进队列；retry 给出时错误条多一个「重试」按钮。
+ * 队列上限与去重都在 pushError（纯函数）里，这里不判断。
  */
 function fail(message: string, code: string, retry: { label: string; run: () => void } | null = null): void {
   // 同一来源（同 code）只保留一条：先清掉旧的同源卡片，再入队，避免错误堆叠。
@@ -370,8 +354,8 @@ const hasMore = ref(true);
 const pageLoading = ref(false);
 
 /**
- * 列表实际渲染的行 = 服务端这一页 + 抓取中就地补的几条 − 刚自动投出去的那几条。
- * 分页 `offset` 仍以 `jobs` 为准，补进来的行不参与，避免翻页错位。
+ * 实际渲染行 = 服务端这一页 + 抓取中就地补的几条 − 刚自动投出去的几条。
+ * 分页 offset 仍以 jobs 为准，补进的行不参与，避免翻页错位。
  */
 const shownJobs = computed<Job[]>(() => {
   const { sentIds, freshJobs } = livePatches();
@@ -440,7 +424,7 @@ async function refreshList(): Promise<void> {
   }
 }
 
-/** 只刷页签数字。5 秒一次，不碰列表本体（`state.rs:170-186` 的旧版行为）。 */
+/** 只刷页签数字，5 秒一次，不碰列表本体。 */
 async function refreshCounts(): Promise<void> {
   try {
     counts.value = await jobTabCounts();
@@ -451,8 +435,8 @@ async function refreshCounts(): Promise<void> {
 }
 
 /**
- * 抓取刚入库几条：拉最新一页里对应的行，先补进列表（`freshJobs`），不等整份重拉。
- * 只补「未投递」口径——其它页签不该出现刚抓来的岗位；失败就等用户主动刷新。
+ * 抓取刚入库几条：拉最新一页对应行补进列表（freshJobs），不等整份重拉。
+ * 只补「未投递」口径；失败等用户主动刷新。
  */
 async function pullFreshJobs(count: number): Promise<void> {
   if (count <= 0) return;
@@ -494,21 +478,18 @@ async function refreshProgress(): Promise<void> {
   }
   // 运行中才拉事件流；停了立刻不再拉（与 drain 定时器同口径）。
   if (progress.value.running) await drainFeed();
-  // 进度是「要不要轮询」的唯一判据，这里统一收口：抓取一开就挂上 tick，
-  // 一停就卸掉。调用方不必各自记得补一句 syncTick（挂载、启动、停止、
-  // 可见性恢复都会经过这里）。
+  // 进度是「要不要轮询」的唯一判据，tick 的挂/卸统一在这里收口（挂载、启动、停止、可见性恢复都经过这里）。
   syncTick();
 }
 
 /**
- * 读日志。失败即**停止轮询**（见 `pollLogs`），不静默重试、不新增错误卡片——
+ * 读日志。失败即停止轮询，不静默重试、不新增错误卡片——
  * 日志是诊断通道，它自己失败时不能再制造错误堆叠。
  */
 async function loadLogs(): Promise<boolean> {
   try {
     const reply = await listLogs(logSince.value);
-    // C14 / 日志游标：`LogRing::since` 是闭区间，边界那一毫秒会重送一条，
-    // 按 `(ts, level, message)` 多重集去重（不是按 ts 丢）。
+    // C14 / 日志游标：LogRing::since 是闭区间，边界那一毫秒会重送一条，按 (ts, level, message) 多重集去重。
     const incoming = reply.items
       .map((r) => ({ ts: r.ts, seq: r.seq, level: parseLogLevel(r.level), message: r.message }))
       .filter((r) => r.ts >= logSince.value);
@@ -526,9 +507,8 @@ async function loadLogs(): Promise<boolean> {
 }
 
 /**
- * 日志卡首屏补一次历史日志。日志卡原先只在「已登录 + 抓取运行中」才轮询，空闲态永远是空框。
- * 这里只读 Rust 内存环（`LogRing`，不碰 sidecar），补完交给 `startLogPolling` 的闸门追新增。
- * 失败不重试（`loadLogs` 自己吞错）。
+ * 日志卡首屏补一次历史日志：只读 Rust 内存环 LogRing（不碰 sidecar），
+ * 补完交给 startLogPolling 的闸门追新增；失败不重试（loadLogs 自己吞错）。
  */
 async function primeLogs(): Promise<void> {
   if (logPrimed.value || !isLoggedIn()) return;
@@ -536,8 +516,7 @@ async function primeLogs(): Promise<void> {
   await loadLogs();
 }
 
-// 登录态一到位就补一次历史日志：`refreshLogin` / `login-state` 都不经过 `syncTick`，
-// 只挂在 `syncTick` 里会漏掉「空闲态下登录态才回来」的常见路径。
+// 登录态一到位就补一次历史日志：refreshLogin / login-state 都不经过 syncTick，只挂那里会漏。
 watch(
   () => login.value?.state,
   (state) => {
@@ -549,9 +528,8 @@ watch(
 );
 
 /**
- * 日志轮询的唯一闸门：**已登录 + 抓取运行中**才允许继续轮询。
- * 空闲态一条定时 IPC 都不发（首屏那一次快照由 `primeLogs` 补，不算轮询）；
- * 读失败（sidecar 不可用 / 管道关闭）即停，不循环重试。
+ * 日志轮询的唯一闸门：已登录 + 抓取运行中才继续轮询。
+ * 空闲态一条定时 IPC 都不发（首屏快照由 primeLogs 补）；读失败即停，不循环重试。
  */
 function canPollLogs(): boolean {
   return isLoggedIn() && progress.value.running;
@@ -582,7 +560,7 @@ function stopLogPolling(): void {
 }
 
 /**
- * 事件流：`scrape_drain(50)` 取增量转成行追加。只在**运行中**拉（空闲时白烧 CPU），
+ * 事件流：scrape_drain(50) 取增量转成行追加；只在运行中拉（空闲白烧 CPU），
  * 失败静默——辅助信息不该盖住真正的错误。
  */
 async function drainFeed(): Promise<void> {
@@ -591,8 +569,7 @@ async function drainFeed(): Promise<void> {
     if (updates.length === 0) return;
     const lines: FeedLine[] = [];
     for (const u of updates) {
-      // 风控停止：不进事件流（那里只放岗位行），而是进错误队列，并挂「恢复」——
-      // 用户过完验证后点它，就是重新 scrape_start。
+      // 风控停止不进事件流（只放岗位行），进错误队列并挂「恢复」：用户过完验证点它即重新 scrape_start。
       if (u.kind === 'risk') {
         fail(`触发风控已停止：${u.reason}。请在浏览器中手动完成验证后，点「恢复」重新抓取`,
           'scrape_risk', { label: '恢复', run: () => void onStart() });
@@ -621,9 +598,7 @@ async function loadSpecAndConfig(): Promise<void> {
     const cfg = await getAppConfig();
     config.value = cfg;
     if (scoreMax.value === null) scoreMax.value = cfg.score_max;
-    // 门槛以库里存的为准：`score_min_default` 只是「从没设置过」时的兜底。
-    // 只在 null 时回填会让用户改过的值在重进页面后被默认值盖掉（输入框回显 70，
-    // 而打分日志按库里的 60 生效）。
+    // 门槛以库里存的为准（score_min_default 只是没设置过时的兜底）；只 null 回填会盖掉用户改过的值。
     if (Number.isFinite(cfg.min_score)) minScore.value = cfg.min_score;
     maxJd.value = cfg.max_jd;
     scoreMode.value = cfg.score_mode === 'llm' ? 'llm' : 'rule';
@@ -631,7 +606,8 @@ async function loadSpecAndConfig(): Promise<void> {
     // C12：后端权威优先；它一个字段都没给才回落本地草稿。
     const next = createDraft();
     const adopted = applyBackend(next, cfg.scrape_defaults);
-    draft.value = adopted > 0 ? next : (loadDraft() ?? next);
+    // 后端权威只管筛选条件；两个抓取行为开关不进 scrape_defaults，从本地兜底捞回，防 F5 被 createDraft() 盖掉。
+    draft.value = adopted > 0 ? restoreToggles(next) : (loadDraft() ?? next);
     savedKnown.value = adopted > 0 ? { ...(cfg.scrape_defaults ?? {}) } : {};
     if (adopted === 0) saveDraft(draft.value);
   } catch (e) {
@@ -640,9 +616,8 @@ async function loadSpecAndConfig(): Promise<void> {
 }
 
 /**
- * 只重读 token 三键。后端在打分 / 打招呼 / 自动投递的回执里累加（ADR-005），读数变了顶栏就得
- * 当场跳一下（`TopbarTail` 的 `token-bump` 挂在 props 变化上）。失败静默：读数是辅助信息，
- * 不值得一张错误卡片，下一轮自会重读。
+ * 只重读 token 三键：后端在打分/打招呼/自动投递回执里累加（ADR-005），读数变了顶栏当场跳（TopbarTail 的 token-bump）。
+ * 失败静默：读数是辅助信息，不值得错误卡片，下一轮自会重读。
  */
 async function refreshTokens(): Promise<void> {
   try {
@@ -689,9 +664,8 @@ async function persistDraft(): Promise<void> {
 }
 
 /**
- * 筛选抽屉的「应用」= **只保存条件**，不连锁登录把关与抓取。
- * 顺序不能反：先落库（`set_scrape_defaults`）再关抽屉，否则用户看不到保存结果；
- * 保存失败也不拦关闭。
+ * 筛选抽屉「应用」= 只保存条件，不连锁登录把关与抓取。
+ * 先落库（set_scrape_defaults）再关抽屉，否则看不到保存结果；保存失败不拦关闭。
  */
 async function applyNow(): Promise<void> {
   if (saveTimer !== null) clearTimeout(saveTimer);
@@ -706,9 +680,8 @@ function onApplyFilter(): void {
 }
 
 /**
- * 抓取前的登录把关，返回 true 表示可以继续。已登录直接放行；未登录且用户确认则拉起扫码
- * （`loginStart`）但**不**继续抓取——扫码是异步的，此刻 profile 里还没有 cookie；用户取消则
- * 返回 false 且不起任何进程。用 `window.confirm` 是不想为一个是/否询问多一层遮罩状态。
+ * 抓取前登录把关：已登录放行；未登录且确认则拉起扫码（loginStart）但不继续抓取——
+ * 扫码是异步的，此刻 profile 里还没有 cookie；取消则返回 false 且不起任何进程。
  */
 async function ensureLogin(): Promise<boolean> {
   await refreshLogin();
@@ -747,8 +720,8 @@ function isLoggedIn(): boolean {
 }
 
 /**
- * 读求职期望（`list_expectations`）。仅在用户点击且已登录时调用（见 `onReadExpect`）。
- * 失败进错误队列但**不挡操作**，且**不做自动重试**——「重试」按钮只在用户点击时生效。
+ * 读求职期望（list_expectations），仅用户点击且已登录时调用。
+ * 失败进错误队列但不挡操作、不自动重试——重试按钮只在用户点击时生效。
  */
 async function loadExpects(): Promise<void> {
   try {
@@ -784,9 +757,7 @@ function onShowAll(next: boolean): void {
   void refreshList();
 }
 
-/* ---------- 按公司搜岗位（用户 m01529） ----------
- * 搜索只是一份候选清单：不落库、不动当前列表。只有浮层里点「加入待投递」才写库，
- * 写成功后切回「未投递」并重拉一页——不做局部插入，免得两处口径打架。 */
+/* 按公司搜岗位：只是一份候选清单，不落库不动列表；点「加入待投递」才写库并切回未投递重拉一页，不做局部插入。 */
 const searchOpen = ref(false);
 const searchState = ref<SearchState>(idleSearch());
 
@@ -887,15 +858,11 @@ function onCloseDetail(): void {
 }
 
 /**
- * 抽屉底部三个单条动作。与批量条共用同一批命令（reject_jobs / allow_jobs /
- * mark_delivered，载荷都是 `{args:{jobIds}}`），差别只在文案。成功后关抽屉并刷新，失败进
- * 错误队列——**不让抽屉停在半更新状态**。
+ * 抽屉底部单条动作：与批量条共用同一批命令（载荷 {args:{jobIds}}），差别只在文案。
+ * 成功后关抽屉并刷新；失败进错误队列，不让抽屉停在半更新状态。
  */
 async function onDetailAction(action: DetailAct, jobId: string): Promise<void> {
-  /*
-   * `jobId` 必须由抽屉自己带过来，**不能**回头读 `detailJob`：列表是分页窗口，翻页 / 排序后
-   * 那条岗位可能已不在其中，反查落空就表现为「按钮点了没反应」。
-   */
+  /* jobId 必须由抽屉带来，不能回读 detailJob：列表是分页窗口，翻页/排序后可能已不在其中。 */
   if (!jobId) return;
   const ids = [jobId];
   const code =
@@ -937,9 +904,8 @@ async function refreshLogin(): Promise<void> {
   try {
     const next = await loginStatus(platform.value);
     /*
-     * `unknown` 是后端的**降级值**（sidecar 不在线或 `session.open` 回执失败），不是「未登录」的
-     * 结论。降级值不得抹掉已知结论（同 `mergeLoginState`）：上一次的 `logged_in` / `no_login`
-     * 继续留着；只有 `saved === true` 时才把它升格成 `no_login`。
+     * unknown 是后端降级值（sidecar 不在线或 session.open 回执失败），不是「未登录」结论；
+     * 不得抹掉已知结论：旧 logged_in/no_login 留着，仅 saved===true 时升格成 no_login。
      */
     if (next.state === 'unknown' && login.value !== null) {
       const known = login.value.state !== 'unknown';
@@ -957,9 +923,8 @@ async function refreshLogin(): Promise<void> {
 }
 
 /**
- * 订阅 `login-state`（后端旁路推送，500ms 粒度）。事件只带 `(platform, state, logged_in)`，
- * 缺 `running` / `saved` / `message`，所以走 `mergeLoginState` 合并而不是整份替换，否则
- * 「已登录」会被一条迟到的推送降级成「未知」。非 Tauri 环境 `listenLoginState` 返回 no-op。
+ * 订阅 login-state（后端旁路推送，500ms 粒度）。事件只带 (platform, state, logged_in)，
+ * 走 mergeLoginState 合并而非整份替换，否则「已登录」会被迟到推送降级成「未知」。非 Tauri 环境为 no-op。
  */
 async function subscribeLoginState(): Promise<void> {
   if (unlistenLogin !== null) return;
@@ -1002,8 +967,8 @@ async function onLogin(id: string): Promise<void> {
 }
 
 /**
- * 「退出登录」：清标记，运行中的会话会让 sidecar 一起关掉
- * （`LogoutReply.closed`）。退出后立刻把徽标拉回权威状态。
+ * 「退出登录」：清标记，运行中的会话让 sidecar 一起关掉（LogoutReply.closed）。
+ * 退出后立刻把徽标拉回权威状态。
  */
 async function onLogout(): Promise<void> {
   if (loginActionBusy.value) return;
@@ -1020,8 +985,8 @@ async function onLogout(): Promise<void> {
 }
 
 /**
- * 抓取进行中的进度轮询。**只在运行中挂载**，空闲时完全不发 IPC（登录态查询会触碰浏览器）。
- * 进度与日志仍靠它推进：`scrape_drain` 没有独立推送通道，运行中必须保留轮询。
+ * 抓取进行中的进度轮询：只在运行中挂载，空闲时完全不发 IPC（登录态查询会触碰浏览器）。
+ * scrape_drain 没有独立推送通道，运行中必须保留轮询。
  */
 function syncTick(): void {
   const need = progress.value.running;
@@ -1090,15 +1055,15 @@ function onCheckBlank(): void {
 // ---------------------------------------------------------------- 抓取
 
 /**
- * 「开始抓取」：**先登录把关，再抓取**。抽屉不由这里打开，唯一例外是关键词为空——
- * 抓取根本没法发起，弹抽屉让用户就地补条件。
+ * 「开始抓取」：先登录把关，再抓取。
+ * 抽屉不由这里打开，唯一例外是关键词为空——抓取没法发起，弹抽屉让用户就地补条件。
  */
 async function onStart(): Promise<void> {
   if (startDisabled(starting.value, progress.value.running)) return;
-  // 搜索词只认 `keywords`。为空就拦下来，交给后端回落默认词表会
-  // 让用户以为"我填的排除词生效了"——其实一个搜索词都没发出去。
+  // 搜索词只认 keywords；为空就拦下来交给抽屉（否则用户以为排除词生效了，其实没发搜索词）。
+  // 例外：开「按求职期望搜索」时期望职位名就是搜索词；账号没配期望时后端会显式报错，不静默退回。
   const kws = searchKeywords(keywords.value);
-  if (kws.length === 0) {
+  if (kws.length === 0 && !draft.value.use_expectations) {
     filterNote.value = KW_REQUIRED_NOTE;
     openFilter();
     return;
@@ -1112,6 +1077,8 @@ async function onStart(): Promise<void> {
       keywords: kws,
       maxJd: maxJd.value,
       minScore: minScore.value ?? 0,
+      // 大模型开关已移除：打分通道由配置页 score_mode 决定（后端读配置）。
+      useExpectations: draft.value.use_expectations,
     });
     pausedByUser.value = false;
     await refreshProgress();
@@ -1134,9 +1101,8 @@ async function onStop(): Promise<void> {
 }
 
 /**
- * 两处限额输入框的保存动作（`on_max_jd` / `on_min_score` 同口径）。只走 `set_limit`：
- * `min_score` 与 `max_jd` 都不在 `set_app_config` 的 `WRITABLE_KEYS` 里，塞进 patch 会被
- * **静默跳过**。
+ * 两处限额输入框的保存动作（on_max_jd / on_min_score 同口径），只走 set_limit：
+ * min_score 与 max_jd 都不在 set_app_config 的 WRITABLE_KEYS 里，塞进 patch 会被静默跳过。
  */
 async function onMaxJd(v: number): Promise<void> {
   const next = Math.min(MAX_JD_CEILING, Math.max(1, Math.trunc(v)));
@@ -1190,9 +1156,8 @@ async function removeSensitive(ids: number[]): Promise<void> {
 }
 
 /**
- * 概览业务尾段（平台卡 + `.tb-tail`）有没有落位进壳的那一行。`AppShell` 在 header 里留了
- * 一个 `display: contents` 的 `.tb-embed`：数据归本页，DOM 归顶栏那一行。单测直接
- * `mount(DashboardPage)` 时壳不在场 ⇒ Teleport `disabled`，就地渲染。
+ * 概览业务尾段（平台卡 + .tb-tail）是否落位进壳的那一行：AppShell 在 header 留了
+ * display: contents 的 .tb-embed（数据归本页、DOM 归顶栏行）；单测独立挂载时 Teleport disabled 就地渲染。
  */
 const tailInTopbar = ref(false);
 
@@ -1219,9 +1184,8 @@ function onSamePageHighlight(): void {
   highlightCompany.value = readHighlightCompany();
 }
 
-/** 捕获阶段判定点击是否落在筛选抽屉内，不落在就收起。只关自己的抽屉（JD 抽屉由
- *  JobDetailDrawer 的遮罩自理）。城市选择器被 Teleport 到 body，DOM 上已不在抽屉里，
- *  所以按 `data-overlay="popover"` 再放行一次；它自己负责点外面关闭，这里不能越权。 */
+/** 捕获阶段判定点击是否落在筛选抽屉内，不落在就收起；只关自己的抽屉（JD 抽屉遮罩自理）。 */
+/** 城市选择器 Teleport 到 body、DOM 上不在抽屉里：按 data-overlay="popover" 放行，它自己负责点外关闭。 */
 function onGlobalPointerDown(ev: PointerEvent): void {
   if (!filterOpen.value) return;
   const target = ev.target as HTMLElement | null;
@@ -1248,11 +1212,8 @@ onMounted(() => {
   void refreshLogin();
   void subscribeLoginState();
   document.addEventListener('visibilitychange', onVisibilityChange);
-  // **不再有 5 秒常驻 tick**：空闲时既不该查登录态也不该查进度。
-  // 原来那个 `setInterval` 每 5 秒调一次 `loginStatus`，而它会经 Rust
-  // `login_status` → sidecar `session.open` 把浏览器导航一遍——用户看到的是
-  // 浏览器窗口/标签页被反复打开。登录态改由 `login-state` 事件驱动
-  // （`subscribeLoginState`），断流时只在下述运行态或用户主动操作时补查。
+  // 不再有 5 秒常驻 tick：空闲时连登录态也不查——loginStatus 会经 sidecar session.open 把浏览器
+  // 导航一遍（表现为浏览器窗口被反复打开）。登录态由 login-state 事件驱动，断流时只在运行态或用户主动操作时补查。
   syncTick();
 });
 
@@ -1280,7 +1241,6 @@ watch(
 </script>
 
 <template>
-  <!-- 容器锚点 shell-dashboard。 -->
   <section class="page page-dashboard" data-testid="shell-dashboard">
     <AppErrorBar
       :queue="errors"
@@ -1289,9 +1249,8 @@ watch(
       @retry="onRetry"
     />
 
-    <!-- 顶栏单行落位（SPEC-001 决策 7）：平台卡与尾段的数据在本页，DOM 属于壳的那一行，
-         所以整段 teleport 进 AppShell 的 `.tb-embed`。落位点不存在（单测独立挂载）时
-         disabled ⇒ 就地渲染，不产生 Teleport 警告。 -->
+    <!-- 顶栏单行落位（SPEC-001 决策 7）：平台卡与尾段数据在本页、DOM 属于壳的那一行，整段 teleport 进 AppShell 的 .tb-embed。
+         落位点不存在（单测独立挂载）时 disabled ⇒ 就地渲染。 -->
     <Teleport to=".tb-embed" :disabled="!tailInTopbar" defer>
       <PlatformCard
         :selected="platform"
@@ -1389,9 +1348,7 @@ watch(
         @empty-start="onStart"
         @search="onSearchCompany"
       />
-      <!-- 筛选抽屉：浮在窗口左侧、盖住岗位列表原位置，列表与日志卡不被挤动。
-           面板节点常驻：开合只切 `.is-open`，由 src/app.css 补间位移与透明度；
-           收起态 visibility: hidden + pointer-events: none，`inert` 兜住焦点与读屏。 -->
+      <!-- 筛选抽屉浮在窗口左侧盖住列表原位置；面板节点常驻，开合只切 .is-open（位移/透明度由 css 补间），收起态 visibility:hidden + inert 兜焦点与读屏。 -->
       <div
         v-show="filterOpen"
         class="filter-backdrop"
@@ -1435,9 +1392,8 @@ watch(
 
   </section>
 
-  <!-- 抽屉与敏感库是全窗浮层，必须挂在没有 overflow / transform / 滤镜的浮层根上：
-       `.page-dashboard` 是 `overflow: hidden` 的滚动容器，作为它后代的 `position: fixed`
-       元素会被裁进那一列，表现为「点了卡片右侧不展开」。 -->
+  <!-- 抽屉与敏感库是全窗浮层，必须挂在没有 overflow/transform/滤镜的浮层根上：
+       .page-dashboard 是 overflow:hidden 滚动容器，后代 fixed 元素会被裁进那一列（表现为点了卡片右侧不展开）。 -->
   <Teleport to="#app-overlay-root" :disabled="overlayRoot === null">
     <JobDetailDrawer
       :job="detailJob"

@@ -1,6 +1,6 @@
 /**
  * 投递列表的纯逻辑：页签 / 排序 / 可见性 / 计数 / 批量显隐 / 卡片派生字段。
- * 组件只负责画，规则全在这里，由 `tests/jobs-list.test.ts` 逐条盯住。
+ * 组件只负责画，规则全在这里，由 tests/jobs-list.test.ts 逐条盯住。
  */
 import type { Job, JobTabCounts } from '../api/types';
 import { tidSafe } from './options';
@@ -9,7 +9,7 @@ import { splitCompanyJob } from './logfmt';
 
 // ---------------------------------------------------------------- 页签
 
-/** 三个互斥页签。顺序即渲染顺序（`state.rs:26-67`）。 */
+/** 三个互斥页签。顺序即渲染顺序。 */
 export type ListTab = 'pending' | 'delivered' | 'rejected';
 
 export interface TabMeta {
@@ -31,15 +31,13 @@ export function tabMeta(tab: ListTab): TabMeta {
   return LIST_TABS.find((t) => t.key === tab) ?? LIST_TABS[0]!;
 }
 
-/** 只有「不投递」要让后端带上被排除的岗位（`state.rs:55-57`）。 */
+/** 只有「不投递」要让后端带上被排除的岗位。 */
 export function tabIncludeRejected(tab: ListTab): boolean {
   return tab === 'rejected';
 }
 
 /**
- * 发给 `list_jobs` 的 `tab` 参数。
- *
- * 「查看全部」时**不带** `tab`，后端才不按三态过滤。
+ * 发给 list_jobs 的 tab 参数。「查看全部」时不带 tab，后端才不按三态过滤。
  */
 export function tabQuery(tab: ListTab, showAll: boolean): string | undefined {
   return showAll ? undefined : tabMeta(tab).slug;
@@ -63,15 +61,12 @@ export const SORT_FIELDS: readonly SortMeta[] = [
 
 export const SORT_DEFAULT: SortField = 'created';
 
-/** 加入时间的 testid 片段是 `time` 而不是 `created`（SPEC 4.4 定死）。 */
+/** 加入时间的 testid 片段是 `time` 而不是 `created`。 */
 export function sortSlug(field: SortField): string {
   return SORT_FIELDS.find((s) => s.key === field)?.slug ?? 'time';
 }
 
-/**
- * 每个字段的默认方向，统一为降序（箭头语义是「走强的方向」）；
- * 发给后端时由 `sortOrder()` 统一翻译。
- */
+/** 每个字段的默认方向，统一为降序（箭头语义是「走强的方向」）；发给后端时由 sortOrder() 统一翻译。 */
 export function defaultDescending(field: SortField): boolean {
   switch (field) {
     case 'salary':
@@ -83,7 +78,7 @@ export function defaultDescending(field: SortField): boolean {
   }
 }
 
-/** 同字段再点一次就反向；换字段用该字段的默认方向（`state.rs:257-264`）。 */
+/** 同字段再点一次就反向；换字段用该字段的默认方向。 */
 export function nextSort(field: SortField, descending: boolean): boolean {
   return !descending;
 }
@@ -114,9 +109,7 @@ export function isDeliveredJob(job: Job): boolean {
   return job.status === 'delivered' && job.rejected === 0;
 }
 
-/**
- * 界面侧再过滤一次。后端 `list_jobs` 已按 `tab` 过滤并分页，这层是幂等的兜底。
- */
+/** 界面侧再过滤一次。后端 list_jobs 已按 tab 过滤并分页，这层是幂等的兜底。 */
 export function visibleJobs(jobs: readonly Job[], tab: ListTab, showAll: boolean): Job[] {
   if (showAll) return jobs.slice();
   switch (tab) {
@@ -137,7 +130,7 @@ export function emptyTabCounts(): JobTabCounts {
 }
 
 /**
- * 「共 N 条」。**不用** `db_overview().total`：那是含历史否决的全库行数，
+ * 「共 N 条」。不用 db_overview().total：那是含历史否决的全库行数，
  * 混用会出现「三个页签加起来不等于全部」。
  */
 export function headCount(counts: JobTabCounts, tab: ListTab, showAll: boolean): number {
@@ -161,8 +154,8 @@ export function showBatchActions(selectedCount: number): boolean {
 export type BatchOp = 'reject' | 'deliver' | 'allow';
 
 /**
- * 页签决定这一屏允许做哪几个批量动作：未投递 → 不投递 / 已投递；
- * 不投递 → 取消否决；已投递 → 取消投递标记。页签互斥，不会出现自相矛盾的组合。
+ * 页签决定这一屏允许做哪几个批量动作：未投递 → 不投递/已投递、不投递 → 取消否决、
+ * 已投递 → 取消投递标记。页签互斥，不会出现自相矛盾的组合。
  */
 export function batchOps(tab: ListTab): readonly BatchOp[] {
   switch (tab) {
@@ -207,9 +200,8 @@ export function batchLabel(op: BatchOp, n: number, tab: ListTab = 'pending'): st
 export type ScoreTier = 'is-high' | 'is-mid' | 'is-low' | 'is-bad' | 'is-none' | 'is-done';
 
 /**
- * 分值方块档位，按**满分比例**（80% / 60% / 40%）算，不是绝对分；没有 `maxScore`
- * 就没有档位，**绝不用硬编码的 80 分当界限**（AGENTS.md C10）。
- * 比较走整数 `10 * score` 与 `k * max`，浮点误差会把满分判成低档。
+ * 分值方块档位，按满分比例（80% / 60% / 40%）算，不是绝对分；没有 maxScore 就没有档位，
+ * 绝不用硬编码的 80 分当界限（C10）。比较走整数 10*score 与 k*max，浮点误差会把满分判成低档。
  */
 export function scoreTier(score: number, maxScore: number | null, delivered: boolean): ScoreTier {
   if (delivered) return 'is-done';
@@ -229,10 +221,7 @@ export interface StatusChip {
   readonly label: string;
 }
 
-/**
- * 状态芯片三态（SPEC 7.11）。**不要**用 `status` 原值渲染——库里还有
- * `pending` / `new` / 空串三种历史写法。
- */
+/** 状态芯片三态。不要用 status 原值渲染——库里还有 pending / new / 空串三种历史写法。 */
 export function statusChip(job: Job): StatusChip {
   if (isRejectedJob(job)) return { tone: 'bad', label: '不投递' };
   if (job.status === 'delivered') return { tone: 'primary', label: '已投递' };
@@ -246,7 +235,7 @@ export function metaItems(job: Job): string[] {
     .filter((s) => s.length > 0);
 }
 
-/** 地址只取首行（旧版 `company_address.split('\n')[0]`）。 */
+/** 地址只取首行。 */
 export function addrFirstLine(raw: string | null | undefined): string {
   const line = (raw ?? '').split('\n')[0] ?? '';
   return line.trim();
@@ -305,7 +294,7 @@ export function cardView(job: Job, maxScore: number | null): CardView {
   };
 }
 
-/** 卡片点击是否该被当成「展开详情」：点在控件上就不算（`cards.rs:112-125`）。 */
+/** 卡片点击是否该被当成「展开详情」：点在控件上就不算。 */
 export function shouldOpenCard(tagName: string): boolean {
   const tag = tagName.toLowerCase();
   return !['button', 'a', 'input', 'label', 'select', 'textarea'].includes(tag);

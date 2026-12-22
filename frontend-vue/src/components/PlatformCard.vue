@@ -1,13 +1,7 @@
 <!--
-  顶栏三平台卡（M5 补遗）。
-
-  骨架逐字照冻结原型 platform-*：
-  platform-<id>-card / -check / -status / -login-btn，未接入的两个 is-off + 「未接入」。
-  平台常量只从 lib_ui/options.ts 的 PLATFORMS 来（C15），显示口径在
-  lib_ui/platform-model.ts 与 lib_ui/login-model.ts（纯函数、有单测）。
-  登录格**三态互斥**：未登录 → 登录按钮（platform-login-btn）；已登录 → 退出按钮
-  （platform-logout-btn）；扫码中 → resolve-scan-flag（二维码，仅 waiting 态显示）。
-  登录成功后标记由后端自动落库，界面不再有「保存登录」这一步。
+  顶栏三平台卡（M5 补遗）。骨架逐字照冻结原型 platform-<id>-card / -check / -status /
+  -login-btn，未接入的两个 is-off + 「未接入」；常量只从 lib_ui/options.ts 的 PLATFORMS
+  来（C15），登录三态互斥（登录 / 退出 / 二维码），口径在 platform-model.ts 与 login-model.ts。
 -->
 <script setup lang="ts">
 import { computed } from 'vue';
@@ -37,8 +31,8 @@ const cards = computed(() => platformCards(props.selected, props.loginBusy, logg
 /** 已登录口径统一走 `login-model.isLoggedIn`（状态字符串唯一真源），不在这里重写比较。 */
 const loggedIn = computed(() => isLoggedIn(props.login?.state));
 /**
- * 双态「已登录·浏览器未连接」：库里存着登录标记但 sidecar 不在线（`state: 'unknown'`）。
- * 此时按钮不能叫「已登录」并禁用（会与聊天页的「浏览器未连接」打架），退回可点的「登录」，
+ * 双态「已登录·浏览器未连接」：库里存着登录标记但 sidecar 不在线（state: 'unknown'）。
+ * 按钮退回可点的「登录」（不能禁用成「已登录」，会与聊天页的「浏览器未连接」打架），
  * title 说清该做什么。
  */
 const detached = computed(

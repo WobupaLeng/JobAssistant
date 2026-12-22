@@ -1,7 +1,7 @@
 /**
- * 自动投递的**登录态心跳**，也是自动投递状态唯一的周期来源。状态请求只发生在四个时刻：
- * 60~90 秒随机到期、每次投递完成、发完消息、用户主动刷新；连续失败 `maxFails` 次即停表。间隔
- * 取随机值是因为 sidecar 的浏览器命令是**单车道**的。投递节奏由回执的 `next_at_ms` 精确决胜。
+ * 自动投递的登录态心跳，也是自动投递状态唯一的周期来源。状态请求只发生在四个时刻：
+ * 60~90 秒随机到期、每次投递完成、发完消息、用户主动刷新；连续失败 maxFails 次即停表。
+ * 间隔取随机值是因为 sidecar 的浏览器命令是单车道的。投递节奏由回执的 next_at_ms 精确决胜。
  */
 import { autoGreetNext, autoGreetStatus } from '../api/commands/auto';
 import { loginStatus } from '../api/commands/scrape';
@@ -44,7 +44,7 @@ export interface HeartbeatHooks {
 
 export interface HeartbeatTimer {
   /**
-   * 按登录态开表，或已开表时「立刻补一拍」。两种用法都是**主动刷新**：
+   * 按登录态开表，或已开表时「立刻补一拍」。两种用法都是主动刷新：
    * 开表、投递完成、发完消息、用户手动刷新都调它。
    */
   start(): Promise<void>;
@@ -104,8 +104,8 @@ export function startHeartbeat(hooks: HeartbeatHooks, maxFails = HEARTBEAT_MAX_F
   }
 
   /**
-   * 拿到快照后本地排一次准点发送：到期那一刻**直接**调 `auto_greet_next`，不发状态请求。
-   * 窗口外（还没到期或超过 `SEND_ARM_MAX_MS`）不 arm，交给下一拍。
+   * 拿到快照后本地排一次准点发送：到期那一刻直接调 auto_greet_next，不发状态请求。
+   * 窗口外（还没到期或超过 SEND_ARM_MAX_MS）不 arm，交给下一拍。
    */
   function armSend(st: AutoStatusReply): void {
     const next = Number(st.next_at_ms ?? 0);
@@ -144,22 +144,19 @@ export function startHeartbeat(hooks: HeartbeatHooks, maxFails = HEARTBEAT_MAX_F
     return { state: String(st.state ?? 'unknown'), saved: st.saved === true };
   }
 
-  /** 已登录 → 开表；未登录 / 浏览器未连接 → 停表并给出引导。 */
   /**
    * 开表 / 立刻补一拍（幂等）。已登录时永远是「立刻读一次，然后重新随机间隔」，
-   * 所以调用它就是一次**主动刷新**：每次投递完成、发完消息、手动刷新走这里。
+   * 所以调用它就是一次主动刷新：每次投递完成、发完消息、手动刷新走这里。
    */
   async function start(): Promise<void> {
-    // 已在跑时别自己再验一次登录：`beat()` 一拍里已经验过了，
-    // 这里再来一次就是同一毫秒里的第二次 `login_status`。
+    // 已在跑时别再验一次登录：beat() 一拍里已验过，再来一次就是同一毫秒里第二个 login_status。
     if (alive) {
       schedule(0);
       return;
     }
     const { state, saved } = await loginState();
     if (!isLoggedIn(state)) {
-      // 「浏览器没起来」和「连上了但没登录」是两件事：本地有标记时说「请先登录」
-      // 会让人去点已经写着「已登录」的按钮，所以分开给话。
+      // 「浏览器没起来」和「连上了但没登录」分开给话：有本地标记时说「请先登录」会误导。
       if (state === 'unknown') {
         hooks.onNote(saved ? BROWSER_DETACHED_NOTE : BOSS_UNREACHABLE_NOTE);
       } else {
@@ -218,7 +215,7 @@ export function startHeartbeat(hooks: HeartbeatHooks, maxFails = HEARTBEAT_MAX_F
   }
 
   /**
-   * 发一条。发完不论成功失败都**主动请求一次状态**——这就是「每次投递完成 /
+   * 发一条。发完不论成功失败都主动请求一次状态——这就是「每次投递完成/
    * 发完消息请求一次」；本函数不会再触发第二条投递。
    */
   async function sendOne(): Promise<void> {

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 单张岗位卡（五行卡 + 打招呼方块）。只做展示与事件转出，判定全在
- * `features/jobs/list-model.ts`；勾选框绑 `@click.stop`，多选态下点它不该触发卡片单击。
- * 长按（≥500ms）的状态机在 `lib_ui/longpress.ts`，这里只管起表 / 撤表并转出到期事件。
+ * features/jobs/list-model.ts；勾选框绑 @click.stop，多选态下点它不该触发卡片单击。
+ * 长按（≥500ms）状态机在 lib_ui/longpress.ts，这里只管起表/撤表并转出到期事件。
  */
 import { computed, onBeforeUnmount } from 'vue';
 import {
@@ -62,7 +62,7 @@ function onUndeliver(): void {
   emit('undeliver', props.view.jobId);
 }
 
-/** 流光炫彩强度分三档：分越高越炫（满分 100 口径，见 SPEC 打分）。 */
+/** 流光炫彩强度分三档：分越高越炫（≥80 强、≥60 中、其余弱）。 */
 const scoreLevelClass = computed(() => {
   const s = props.view.score;
   if (s >= 80) return 'score-lv-3';

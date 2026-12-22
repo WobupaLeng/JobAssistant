@@ -73,3 +73,13 @@ export function saveKeywords(list: readonly string[]): void {
     /* 忽略：本地存储只是让 F5 之后还能看见，不是权威 */
   }
 }
+
+/**
+ * 抓取行为开关（use_expectations）不进后端 scrape_defaults，只随 scrape_start 发出。
+ * 后端权威覆盖草稿后开关会被盖回 false——这里从本地兜底捞回来，否则 F5 一次勾选就丢了。
+ */
+export function restoreToggles(base: FilterDraft): FilterDraft {
+  const local = loadDraft();
+  if (!local) return base;
+  return { ...base, use_expectations: local.use_expectations };
+}

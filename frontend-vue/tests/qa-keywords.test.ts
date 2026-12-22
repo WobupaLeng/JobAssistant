@@ -1,15 +1,7 @@
 /**
- * QA 回归（缺陷 #1 严重 / #2 中）：搜索关键词 ≠ 排除关键词。
- *
- * 历史缺陷：`FilterPanel` 的「推荐词」与手填词都写进了 `draft.exclude`，
- * 页面再把 `draft.exclude` 切碎当 `scrape_start.keywords` 发出去——
- * 结果是**排除词被当成搜索词**，且 `DEFAULT_EXCLUDE` 那 15 个词（外包/驻场/
- * 金融…）成了默认搜索词，一个岗位都抓不回来，还完全不报错。
- *
- * 这组用例把边界钉死在三处：
- * 1. `searchKeywords()` 只吃关键词列表，永远不碰 `draft.exclude`；
- * 2. `diffArgs()` 的 14 个键里**没有** keywords（它只进 `scrape_start`）；
- * 3. 界面层的两个入口（手填、推荐 chip）都走 `mergeKeywordList()`，不写 exclude。
+ * QA 回归（缺陷 #1 严重 / #2 中）：搜索关键词 ≠ 排除关键词。历史缺陷把 `draft.exclude` 切碎当
+ * `scrape_start.keywords` 发出去——排除词被当成搜索词，一个岗位都抓不回来且不报错。边界钉死三处：
+ * `searchKeywords()` 永不碰 `draft.exclude`；`diffArgs()` 14 键里无 keywords；界面两入口走 `mergeKeywordList()`。
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

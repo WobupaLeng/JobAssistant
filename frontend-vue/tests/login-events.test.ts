@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
 /**
- * `src/api/events.ts` 的契约测试：**不引 @tauri-apps/api**，只走
- * `window.__TAURI_INTERNALS__` 的两个内部函数。
- *
- * 三条边界：
- * 1. 非 Tauri 环境（vitest 默认就是）→ no-op 退订，**不抛错**；
- * 2. 真 Tauri 形状 → `plugin:event|listen` 带 `{ event, target: {kind:'Any'}, handler }`，
- *    `unlisten` 带 `{ event, eventId }`，退订幂等；
- * 3. 载荷形状 → `{ event, id, payload }` 与裸载荷都认，半截载荷丢弃。
+ * `src/api/events.ts` 的契约测试：**不引 @tauri-apps/api**，只走 `window.__TAURI_INTERNALS__`。
+ * 三条边界：非 Tauri 环境 no-op 退订**不抛错**；真 Tauri 形状 `plugin:event|listen` 与
+ * `unlisten`（退订幂等）；载荷 `{ event, id, payload }` 与裸载荷都认，半截载荷丢弃。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 

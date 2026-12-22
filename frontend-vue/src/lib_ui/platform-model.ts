@@ -23,7 +23,7 @@ export interface PlatformCardView {
   /** 已登录：这一格不再给「登录」，改由红色的「退出」接手（换账号走退出）。 */
   readonly loggedIn: boolean;
   readonly loginLabel: string;
-  /** 登录按钮禁用原因（`null` = 可点）。原型里 Boss 是「登录功能接线中」，本轮接线后放开。 */
+  /** 登录按钮禁用原因（null = 可点）。 */
   readonly loginDisabled: boolean;
   readonly loginTitle: string;
 }

@@ -1,13 +1,7 @@
 /**
- * 几何收口（REMAINING #1 / #3 / #4）：契约 CSS 字号、`--detach-w` 单一来源、敏感库归属。
- *
- * 前两轮把字号分成了两套：
- *   - `styles/*.css`（11 份契约 + 3 份 vue）里的字号必须一律走 `var(--fs-*)`，
- *     否则 2560 / 3840 的大屏上只有部分控件跟着 `--ui-scale` 放大；
- *   - `--detach-w` / `--rail-w` 只能由 `canvas.ts:syncCanvas()` 写（单一来源），
- *     页面组件里再写一份就会在 resize 时互相打架。
- *
- * 这里用源码扫描把它们钉死：不是为了抓当前 bug，而是防回归。
+ * 几何收口（REMAINING #1 / #3 / #4）：契约 CSS 字号必须一律走 `var(--fs-*)`（否则大屏上只有
+ * 部分控件跟着 `--ui-scale` 放大）；`--detach-w` / `--rail-w` 只能由 `canvas.ts:syncCanvas()` 写
+ * （单一来源，页面组件再写一份会在 resize 时打架）；敏感库归属唯一。用源码扫描钉死，防回归。
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

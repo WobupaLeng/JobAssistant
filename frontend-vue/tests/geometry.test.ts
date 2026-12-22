@@ -1,12 +1,7 @@
 /**
  * 几何回归（用户裁决 K/L，v7/v8）：`--ui-scale`、5 档字号、三窗固定高、A54 方块。
- *
- * 这一轮把上一版「把字号换成裸 px」的做法整个翻回来：原型是「1920 基准 + 等比放大」，
- * 字号写死 px 会让 2560 / 3840 的大屏上字不跟着放大。所以下面三类断言缺一不可：
- *
- * 1. **纯函数**：`computeUiScale` 五档，边界与封顶；
- * 2. **令牌**：tokens.css 里恰好 5 档 `--fs-*`，且都乘 `--ui-scale`；
- * 3. **样式文件**：vue 系样式里裸 px 字号 = 0，三窗高度与 A54 公式在产物里命中。
+ * 原型是「1920 基准 + 等比放大」，字号写死 px 会让 2560/3840 大屏的字不跟着放大；三类断言缺一不可：
+ * `computeUiScale` 五档纯函数；tokens.css 恰好 5 档 `--fs-*` 且都乘 `--ui-scale`；vue 系裸 px 字号 = 0。
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -154,14 +149,9 @@ describe('vue 系样式：裸 px 字号归零', () => {
 });
 
 /**
- * 归属守卫：**同一元素的自身几何与材质只允许一个样式文件定义**。
- *
- * 起因是一次真实回归：`.sensitive-panel` 的底色 / 磨砂 / pointer-events 被
- * sensitive.css、layout.css、motion.css 三处各写一份，谁改一处都会在别处冒出来，
- * 表现为「点关闭没反应」「被遮挡的部分变透明」「列表点不动」这类与改动毫不相干的故障。
- *
- * 边界：动效文件（motion.css）只许写 transition / animation / transform，
- * 不许碰 background / backdrop-filter / pointer-events。
+ * 归属守卫：**同一元素的自身几何与材质只允许一个样式文件定义**。起因是 `.sensitive-panel` 被
+ * sensitive.css / layout.css / motion.css 三处各写一份，谁改一处都在别处冒出来，表现为
+ * 「点关闭没反应」这类与改动毫不相干的故障。动效文件只许写 transition / animation / transform。
  */
 const PANEL_OWNER: Readonly<Record<string, string>> = {
   '.sensitive-panel': 'styles/sensitive.css',
@@ -283,13 +273,12 @@ describe('三窗固定高 / 敏感库 720 / A54 方块', () => {
   it('A53：打招呼方块缩小为紧凑按钮 min-width = --fs-sm × 3.6，高度 30px', () => {
     const css = stripComments(read('styles/vue-dashboard.css'));
     expect(css).toContain('min-width: calc(var(--fs-sm) * 3.6)');
-    // 用户裁决：打招呼缩小（m01710），按钮定高 30px。
+    // 用户裁决：打招呼缩小，按钮定高 30px。
     expect(css).toContain('height: 30px');
     expect(css).not.toContain('aspect-ratio: 1 / 1');
   });
 
   // A54（states.md:809）：≤1599 展开态 `.job-card { min-width: calc(320px * var(--ui-scale)) }`。
-  // 曾经是「占位待裁决」的反向守卫，用户裁决「补齐实现·规格不动」后已反转为正向断言。
   it('A54：≤1599 展开态 .job-card 有 320×scale 下限，且网格不靠 overflow-x 掩盖', () => {
     const css = stripComments(read('styles/vue-dashboard.css'));
     expect(css).toContain('min-width: calc(320px * var(--ui-scale))');
@@ -344,11 +333,8 @@ it('岗位卡行高锁定 143px、三行占满 1440×900 窗口（用户 m03968 
   expect(block).toContain('--job-card-h: 143px');
   expect(block).toContain('grid-template-rows: repeat(3, var(--job-card-h))');
   expect(block).toContain('grid-auto-rows: var(--job-card-h)');
-  // 143px 的来源（CDP 实测，不是估算）：900 − 14(外壳底边距) − 46(顶栏) = 840；
-  // − 42(抓取条) − 20(两处页面 gap) − 220(日志卡) = 558（列表卡可用高）；
-  // − 40(页签行) − 40(批量条 32+8) = 478（网格盒高）；
-  // − 24(网格内边) − 28(两处行 gap) = 426，三等分 142；取 143 时三行 429 比预算多 3px，
-  // 这 3px 由网格的 overflow-y: auto 吸收（卡片不被压扁，余量只落在底部）。
+  // 143px 的来源（CDP 实测，不是估算）：900 − 14 − 46 − 42 − 20 − 220 − 40 − 40 − 24 − 28 = 426，
+  // 三等分 142；取 143 时三行 429 比预算多 3px，由网格的 overflow-y: auto 吸收（余量落底部）。
   // 列宽仍用 1fr（自适应），只有行高锁死；这条断言只针对行声明。
   expect(block).not.toMatch(/grid-template-rows:\s*repeat\(3,\s*minmax\(/);
   expect(block).not.toMatch(/grid-auto-rows:\s*minmax\(/);
@@ -366,9 +352,8 @@ it('窄窗不出现整窗滚动条：body 两个方向都裁死，宽度交给�
   const dash = stripComments(read('styles/vue-dashboard.css'));
   const body = dash.match(/(?:^|\n)body\s*\{([^}]*)\}/);
   expect(body).not.toBeNull();
-  // 早先这里放开 overflow-x: auto，窗口 minWidth 1200 后被 body 自己当成可滚内容，
-  // 整窗多出一条横向滚动条（用户 m03014「最窄窗口大小底部出现了滚动条」）。
-  // 现在两个方向都裁死，横向裁切交给 .app-shell 的 overflow:hidden。
+  // 早先这里放开 overflow-x: auto，窗口 minWidth 1200 后被 body 自己当成可滚内容，整窗多出
+  // 一条横向滚动条；现在两个方向都裁死，横向裁切交给 .app-shell 的 overflow:hidden。
   expect(body![1]).not.toContain('overflow-x: auto');
   expect(body![1]).toContain('overflow-x: hidden');
   expect(body![1]).toContain('overflow-y: hidden');

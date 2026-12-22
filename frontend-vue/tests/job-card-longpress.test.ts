@@ -1,14 +1,8 @@
 // @vitest-environment jsdom
 /**
- * 岗位卡长按多选的真实交互（用户裁决 m00725）。
- *
- * 纯状态机在 `scrape-panel.test.ts` 里测；这里只钉组件接线上的三件事，
- * 它们都是「写错就静默坏掉」的边界：
- *
- * 1. 按住满 500ms 才发 `longpress`，且发出的 job_id 是按下那张卡；
- * 2. 中途移出 8px（滚动列表）或抬起，就不再触发；
- * 3. 长按触发后浏览器补的那个 click 必须被吞掉，否则「刚进多选」会立刻被
- *    自己的尾巴当成「再点一下取消勾选」。
+ * 岗位卡长按多选的真实交互：纯状态机在 `scrape-panel.test.ts` 里测，这里只钉组件接线上的三条
+ * 「写错就静默坏掉」的边界——按住满 500ms 才发 `longpress` 且 job_id 是按下那张卡；中途移出 8px
+ * 或抬起不再触发；触发后浏览器补的那个 click 必须被吞掉，否则「刚进多选」立刻被尾巴当成再点取消。
  */
 import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

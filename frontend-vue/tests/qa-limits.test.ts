@@ -1,10 +1,7 @@
 /**
- * QA 回归（缺陷 #2 中）：限额输入框必须真的落到后端。
- *
- * 历史缺陷：`ScrapeBar` 的「最多 JD」「最低分」两个输入框只改了本地 ref，
- * 从没调用 `set_limit`——用户以为改了门槛，实际抓取仍按旧值跑。
- * C11 还有一条：这两个值**只能**走 `set_limit`，`min_score` / `max_jd`
- * 都不在 `set_app_config` 的 `WRITABLE_KEYS` 里，塞进 patch 会被静默跳过。
+ * QA 回归（缺陷 #2 中）：限额输入框必须真的落到后端。历史缺陷只改本地 ref、从没调 `set_limit`。
+ * C11：`min_score` / `max_jd` **只能**走 `set_limit`，不在 `set_app_config` 的 `WRITABLE_KEYS`
+ * 里，塞进 patch 会被静默跳过。
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

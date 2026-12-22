@@ -29,17 +29,18 @@ export function jobImport(args: {
   job_url?: string;
   jd?: string;
 }): Promise<Job> {
-  // 参数名对齐 Rust 的 `JobImportArgs`：结构体反序列化按字段名，不吃驼峰别名
-  // 之外的花样，所以这里显式写蛇形键。
+  // Rust 端是 `args: JobImportArgs` 结构体参数，必须包在 `args` 键下发送（C2）。
   return invokeFlat<Job>('job_import', {
-    jobId: args.job_id,
-    title: args.title,
-    company: args.company,
-    salary: args.salary,
-    location: args.location,
-    experience: args.experience,
-    degree: args.degree,
-    jobUrl: args.job_url,
-    jd: args.jd,
+    args: {
+      jobId: args.job_id,
+      title: args.title,
+      company: args.company,
+      salary: args.salary,
+      location: args.location,
+      experience: args.experience,
+      degree: args.degree,
+      jobUrl: args.job_url,
+      jd: args.jd,
+    },
   });
 }

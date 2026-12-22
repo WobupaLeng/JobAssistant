@@ -48,7 +48,7 @@ export function chatMessages(uid: string): Promise<MessagesReply> {
 /**
  * 按岗位加密 id 把 JD **补抓**进库，返回这条岗位。
  *
- * 只给「会话行带着 `encryptJobId`、但岗位从没进过抓取队列」的行用（用户 m00824）：
+ * 只给「会话行带着 encryptJobId、但岗位从没进过抓取队列」的行用：
  * 那种行没有岗位详情也没有 JD，话术只能空写。已在库的岗位后端直接返回，不重抓、
  * 不覆盖、不改状态，所以对已经关联正确的会话零影响。
  *

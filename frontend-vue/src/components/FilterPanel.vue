@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 完整筛选面板。每次改动立刻写本地草稿，400ms 防抖后只把 diff 发给 `set_scrape_defaults`
- * （diff 与「上次保存的 known」都在父级手里）。**搜索关键词与排除关键词是两块**：搜索词进
- * `scrape_start.keywords`，排除词进草稿的 `exclude`，共用输入框会把排除词当搜索词发出去。
+ * 完整筛选面板。每次改动立刻写本地草稿，400ms 防抖后只把 diff 发给 set_scrape_defaults
+ * （diff 与「上次保存的 known」都在父级手里）。搜索关键词与排除关键词是两块：搜索词进
+ * scrape_start.keywords，排除词进草稿的 exclude——共用输入框会把排除词当搜索词发出去。
  */
 import { computed, ref } from 'vue';
 import CityPicker from './CityPicker.vue';
@@ -179,8 +179,7 @@ function salaryCodeLabel(code: string): string {
         <span class="f-glabel-sub">{{ kwNote || '回车添加；可空格或逗号一次填多个' }}</span>
         <div class="f-gbody">
           <div class="f-chips" data-testid="filter-pos-chips">
-            <!-- 关键词不再挂 × 按钮：点 chip 本身即移除（仍留可访问名与 testid，
-                 测试锚点 scrape-filter-kw-del-* 原样保留在 chip 上）。 -->
+            <!-- 关键词不挂 × 按钮：点 chip 本身即移除（可访问名与 testid 仍挂在 chip 上）。 -->
             <button
               v-for="kw in keywords"
               :key="kw"
@@ -221,6 +220,19 @@ function salaryCodeLabel(code: string): string {
             >
               读取期望职位
             </button>
+            <!-- 「按求职期望搜索」开关就放在关键词行：开了它、关键词为空也能开始抓取
+                 （用账号期望当搜索词）。不进 set_scrape_defaults，只随 scrape_start 发。 -->
+            <label class="f-kw-toggle">
+              <input
+                class="job-check"
+                type="checkbox"
+                :checked="draft.use_expectations"
+                title="用已保存的求职期望作为搜索词；不勾只按上面填的关键词搜"
+                data-testid="scrape-expect-toggle"
+                @change="patch({ use_expectations: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>按求职期望搜索</span>
+            </label>
           </div>
           <div v-if="expects.length > 0" class="f-chips" data-testid="scrape-filter-expect-list">
             <button

@@ -1,12 +1,7 @@
 /**
- * 会话「读到哪一条」的水位。
- *
- * 为什么需要它：Boss 接口里的 `unreadMsgCount` 实测恒为 0（真实账号 100 条会话全 0，
- * Boss 自己的「未读」页签也不报数字），所以「有没有新回复」这件事 Boss 不给，只能自己判。
- * 用户拍板的口径是：**HR 最后发言 = 未读，打开会话后清除**。
- *
- * 「我读到哪一条」是本地事实，不落库：后端 `chat_friends` 没有这一列，
- * 为一次界面判定加迁移不划算。按 uid 记 `last_ts` 毫秒水位，存 localStorage。
+ * 会话「读到哪一条」的水位。Boss 的 unreadMsgCount 实测恒为 0，「有没有新回复」只能自己判：
+ * 用户拍板的口径是「HR 最后发言 = 未读，打开会话后清除」。
+ * 「我读到哪一条」是本地事实不落库：按 uid 记 last_ts 毫秒水位，存 localStorage。
  */
 import type { Friend } from '../api/types';
 import { isPendingFriend } from './chat-model';
@@ -55,16 +50,12 @@ export function saveReadMark(marks: ReadMarks, uid: string, ts: number): ReadMar
 }
 
 /**
- * 这一行算不算未读：
- * 1. Boss 报的条数 > 0 —— 有就照它（将来 Boss 真报数时不用改）；
- * 2. 否则「HR 最后发言 + 晚于我的已读水位」。
+ * 这一行算不算未读：Boss 报的条数 > 0 就照它；否则「HR 最后发言 + 晚于我的已读水位」。
  * 占位会话（还没在 Boss 上存在）与没有时刻的行不算，否则新加的行会常亮红点。
  */
 export function isUnreadRow(friend: Friend, marks: ReadMarks): boolean {
   if ((friend.unread ?? 0) > 0) return true;
-  // 必须确认「是对方发的一条真实消息」：只刷列表拿到的会话，`fromId` 往往没给，
-  // 方向是「不知道」。以前这种情况按对方发的算，再加上 `last_ts` 必然大于水位，
-  // 于是长得好看没聊过的行全被点上未读（用户 m00720 的假未读）。
+  // fromId 未给（方向「不知道」）的只刷列表行不算对方发的，否则没聊过的行全是假未读。
   if (friend.last_from_me !== false) return false;
   if ((friend.last_msg ?? '').trim() === '') return false;
   if (isPendingFriend(friend)) return false;

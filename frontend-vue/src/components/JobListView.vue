@@ -204,7 +204,7 @@ function onSort(field: SortField): void {
         <span class="sr-only" data-testid="job-state-announce" aria-live="polite">{{ announceText }}</span>
         <span class="spacer"></span>
         <!-- 按公司搜岗位：搜的是 Boss 全站，不是本地这份列表。
-             结果先给浮层看（不落库），用户挑中哪条才「加入待投递」（用户 m01529）。 -->
+             结果先给浮层看（不落库），用户挑中哪条才「加入待投递」。 -->
         <form class="job-search" role="search" @submit.prevent="onSearch">
           <input
             v-model="searchText"

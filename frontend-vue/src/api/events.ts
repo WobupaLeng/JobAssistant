@@ -4,10 +4,10 @@
  * `login_status` 查询。
  */
 
-/** `login-state` 事件的名称（冻结契约，后端 `lib.rs:530` 逐字）。 */
+/** login-state 事件的名称（冻结契约，后端逐字）。 */
 export const LOGIN_STATE_EVENT = 'login-state';
 
-/** 后端 `LoginStatePayload`（`lib.rs:453`）。字段名是蛇形，别改成驼峰。 */
+/** 后端 LoginStatePayload。字段名是蛇形，别改成驼峰。 */
 export interface LoginStatePayload {
   readonly platform: string;
   readonly state: string;

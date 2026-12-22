@@ -7,9 +7,7 @@
 import type { Opt } from '../options';
 
 /**
- * 8 个热门城市（旧版 `web/src/api.ts` 的默认候选，顺序与旧版一致）。
- *
- * 它是 `options.ts` 里 `CITIES` 的真源；`options.ts` 只做再导出，避免两处各存一份。
+ * 8 个热门城市。它是 options.ts 里 CITIES 的真源；options.ts 只做再导出，避免两处各存一份。
  */
 export const CITIES: readonly Opt[] = [
   ['101280600', '深圳'],

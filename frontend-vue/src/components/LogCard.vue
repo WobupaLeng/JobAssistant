@@ -1,12 +1,8 @@
 <script setup lang="ts">
 /**
- * 概览页底部的日志卡：进度统计 + 运行日志与岗位事件流**合并成一条时间线**。
- *
- * 用户 m00182 / m00374 裁决：运行日志与 ✔ / 跳过 不再分两块显示，主页一条流按时间混排，
- * 事件行补接收时刻；决策记录仍走「决策记录」按钮打开的覆盖页（m00404），**不**进这条线。
- * 页签「全部 / 错误 / 警告 / 信息 / 事件」单选，默认「全部」。
- * 保持 `scrape-feed` 锚点（C9 E2E 靠它数 ✔）。
- * 日志用 `setTimeout` 轮询，挂起时不触发，恢复时靠游标补齐。
+ * 概览页底部的日志卡：进度统计 + 运行日志与岗位事件流（✔/跳过）合并成一条时间线，事件行
+ * 补接收时刻；决策记录仍走覆盖页，不进这条线。页签「全部/错误/警告/信息/事件」单选。
+ * 保持 scrape-feed 锚点（C9 E2E 靠它数 ✔）；日志用 setTimeout 轮询，挂起时不触发、恢复靠游标补齐。
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import {
@@ -93,8 +89,8 @@ watch(tab, () => {
       <span class="chip" data-testid="score-spec">{{ spec }}</span>
       <span class="card-sub" data-testid="scrape-last-title">{{ last }}</span>
       <span class="spacer"></span>
-      <!-- 单选页签（用户 m01229 / m00321）：一次只看一类，默认「全部」= 一条混排流。
-           「事件」只看 ✔ / 跳过。「决策记录」按钮打开覆盖页，决策不混进这条线（m00404）。 -->
+      <!-- 单选页签：一次只看一类，默认「全部」= 一条混排流。「事件」只看 ✔ / 跳过。
+           「决策记录」按钮打开覆盖页，决策不混进这条线。 -->
       <div class="log-tabs" role="tablist" aria-label="日志筛选" data-testid="log-tabs">
         <button
           v-for="t in tabs"

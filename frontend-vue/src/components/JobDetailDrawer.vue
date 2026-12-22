@@ -1,11 +1,7 @@
 <!--
-  岗位详情抽屉（M5 补遗）。
-
-  外壳照冻结原型 job-detail-*：job-detail-drawer / -title / -close-btn /
-  -body / -reject-btn / -deliver-btn。
-  正文与字段口径照后端口径（原型正文只是占位串）。
-  展开与收起统一由 `lib_ui/pan.ts` 驱动（类 `.drawer-anim` / `.is-closing`，
-  时长与曲线在 motion.css 第 0、6 段），与其他三个抽屉完全一致。
+  岗位详情抽屉（M5 补遗）。外壳照冻结原型 job-detail-*（drawer / title / close-btn /
+  body / reject-btn / deliver-btn），正文与字段口径照后端口径；展开收起统一由
+  lib_ui/pan.ts 驱动（时长与曲线在 motion.css），与其他三个抽屉完全一致。
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -65,9 +61,9 @@ const emit = defineEmits<{
 /** 展开 / 收起过渡：展开由 watch 触发，收起点击即刻广播 close。 */
 const { panel, animateOpen, animateClose } = useDrawerPresence(() => emit('close'));
 /*
- * 关闭只有两条路：遮罩自己的 `@click`，面板内部的点击用 `@click.stop` 挡住不外溢。
- * 不挂 document 级监听——它会和打开抽屉的那一次 click 撞车（同一次点击先挂载、再被判成
- * 「点在外面」），表现为点了卡片什么都没出现。
+ * 关闭只有两条路：遮罩自己的 @click，面板内部点击用 @click.stop 挡住不外溢。
+ * 不挂 document 级监听——会与打开抽屉的那一次 click 撞车（同一次点击先挂载、再被判
+ * 成「点在外面」），表现为点了卡片什么都没出现。
  */
 /** 补拉后的完整岗位（`jd_text` 在列表接口里是空的）。 */
 const full = ref<Job | null>(null);

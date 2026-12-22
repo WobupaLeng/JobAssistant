@@ -905,6 +905,17 @@
   color: var(--text-3);
 }
 
+/* 关键词行内的「按求职期望搜索」开关：复选框与文案横排，与同行的按钮基线对齐。 */
+.f-kw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 .f-select,
 .f-num {
   height: 28px;
