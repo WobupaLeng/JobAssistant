@@ -28,6 +28,11 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 # 不必引入 tokio/hyper 整棵异步运行时依赖树（体积硬指标 ≤20MB）。
 # rustls 而非 native-tls：不依赖系统 OpenSSL，单文件分发更省心。
 ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+# 本地简历读取（外挂文件路径，仅用于大模型提示词补充上下文）。
+# pdf-extract：纯 Rust 的 PDF 文本提取；zip + quick-xml：解析 docx（zip 内 word/document.xml）。
+pdf-extract = "0.7"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.36"
 [target.'cfg(windows)'.dependencies]
 # 毛玻璃与 AJA_DIAG_WINDOW 诊断读数。窗口特效全部走这里：
 # SetWindowCompositionAttribute 动态加载 + DwmSetWindowAttribute（不引 window-vibrancy，
