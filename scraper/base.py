@@ -1,10 +1,6 @@
-"""抓取参数模型。
+"""抓取参数模型。刻意没有停止标志类（sidecar 用回调 + threading.Event）与抓取器基类（只有一个平台）。
 
-**刻意没有**：停止标志类（sidecar 用回调 + threading.Event，更轻）、
-抓取器基类（只有一个平台，抽象层没有第二个实现来证明它值得存在）。
-
-筛选值全部是 Boss 自己的编码，与官网 URL 参数一一对应——直接照搬用户界面上的
-筛选项，不做任何转译，避免「界面选 15-20K、实际按 12-20K 搜」这类偏差。
+筛选值全部是 Boss 官网编码，与 URL 参数一一对应，不做任何转译。
 """
 from __future__ import annotations
 
@@ -34,4 +30,4 @@ class ScrapeConfig:
     max_cards: int = 100               # 单次运行的卡片上限（滚动加载到此为止）
     daily_limit: int = 100             # 候选池上限（原始岗位条目数），与 max_cards 取小
     delay_min: float = 1.5             # 秒；反爬随机延时下限
-    delay_max: float = 9.8             # 秒；上限（1.5~9.8s = 1500~9800ms）
+    delay_max: float = 9.8             # 秒；随机延时上限（不许调小，调小只会触发风控）

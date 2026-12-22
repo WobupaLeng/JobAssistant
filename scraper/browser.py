@@ -1,14 +1,7 @@
-"""浏览器：起一个本机真实 Chrome，用 CDP 连上去。
+"""浏览器：起一个本机真实 Chrome，用 CDP 连上去（start_cdp_chrome 起进程，connect_cdp_context 连默认上下文）。
 
-**为什么不走 patchright 的 `launch_persistent_context`**：那条路会把 patchright 的
-node driver 一起拖进分发包（单文件 exe 收不进去），而且 `headless` / 锁视口这些
-参数本身就是可被判定的自动化特征。现在的做法只有两步——
-`start_cdp_chrome()` 用 `--remote-debugging-port` 起真实 Chrome（profile 落在
-`data/browser-profile`，扫码登录态下次免登录），`connect_cdp_context()` 用
-`connect_over_cdp` 连它的默认上下文。
-
-进程与端口归 `start_cdp_chrome` 管，连接后拿到的上下文行为与普通上下文一致，
-`ensure_context` 探活、`reuse_or_new_page` 都不需要区分来源。
+不走 patchright 的 launch_persistent_context：node driver 收不进单文件分发包，
+且 headless/锁视口本身就是可被判定的自动化特征。profile 落 data/browser-profile，登录态跨次保留。
 """
 from __future__ import annotations
 
@@ -23,10 +16,8 @@ PLATFORM_HOME = {
     "boss": "https://www.zhipin.com/web/user/?ka=header-login",
 }
 
-# 登录成功的标志 cookie（域名关键字, cookie 名）
-# Boss 的登录态藏在 wt2 / geek_zp_token 里；bst / zp_at 是辅助令牌。
-# 注意 __zp_stoken__ **不算**：那是访客态风控令牌，未登录也会有
-# （实测：只访问一次首页就会下发，有效期 3 天）。
+# 登录成功的标志 cookie（域名关键字, cookie 名）：Boss 在 wt2 / geek_zp_token，bst/zp_at 是辅助令牌。
+# __zp_stoken__ 不算：访客态风控令牌，未登录也会下发（实测访问一次首页即有，有效期 3 天）。
 LOGIN_COOKIES = {
     "boss": ("zhipin.com", ("bst", "zp_at", "wt2", "geek_zp_token")),
 }
@@ -90,8 +81,7 @@ def _find_system_browser() -> str | None:
 def connect_cdp_context(pw: Any, port: int) -> Any:
     """连接到已由 start_cdp_chrome 启动的 CDP Chrome，返回它的默认 BrowserContext。
 
-    只连接不启动：启动由 start_cdp_chrome 负责（进程与端口归它管）。
-    返回的 context 与普通上下文一样支持 cookies()/pages/new_page()。
+    只连接不启动；返回的 context 与普通上下文一样支持 cookies()/pages/new_page()。
     """
     browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
     if not browser.contexts:
@@ -105,13 +95,8 @@ BLANK_URLS = ("about:blank", "", "chrome://newtab/")
 def start_cdp_chrome(profile_dir: str) -> tuple[Any, int]:
     """以 CDP 方式启动本机 Chrome，返回 (subprocess.Popen, 端口)。
 
-    端口由系统动态分配（bind 到 0 取空闲口），仅绑定 127.0.0.1，且只在本进程
-    存活期间存在：父进程（sidecar）退出时由 Popen 句柄随之释放，不常驻占口。
-    这一步只负责起进程与分配端口，连接与标签页由调用方用 connect_over_cdp 完成。
-
-    兜底：profile 已被别的 Chrome 占用时（上次异常退出留下的孤儿），新进程只会
-    把启动请求移交过去、自己以退出码 0 退出，CDP 端口永远不监听。此时直接接管
-    旧进程已有的调试端口，而不是让「点登录」变成弹出一个空白页。
+    端口动态分配（bind 0）仅绑 127.0.0.1；profile 被孤儿 Chrome 占用时直接接管旧进程的调试端口
+    （否则新进程只会移交启动请求后退出，端口永不监听）。
     """
     import socket
     import subprocess
@@ -140,17 +125,15 @@ def start_cdp_chrome(profile_dir: str) -> tuple[Any, int]:
         "about:blank",
     ]
     proc = subprocess.Popen(args)
-    # 必须等调试端口真的监听上再返回：Chrome 从 spawn 到开 CDP 端口要 0.5~2 秒，
-    # 立刻返回会让调用方的 _port_listening() 探空 → 再起一个 Chrome → 窗口无限打开。
+    # 必须等调试端口监听上再返回：Chrome spawn 到开 CDP 端口要 0.5~2 秒，
+    # 立刻返回会让调用方探空 → 再起一个 Chrome → 窗口无限打开。
     ready_port = _wait_cdp_ready(proc, port, log=None)
     if ready_port is None:
-        # 预检与真正 spawn 之间有竞态（另一个 Chrome 恰好在这几秒里抢到 profile）：
-        # 再查一次，能接管就接管，做不到才报错。
+        # 预检与真正 spawn 之间有竞态（另一个 Chrome 恰好抢到 profile）：再查一次，能接管就接管。
         adopted = _find_profile_cdp(profile_dir)
         if adopted is not None:
             pid, old_port = adopted
-            # 新起的这个进程只是「移交请求的壳」：它在把请求转给旧实例后自行退出，
-            # 但若还活着也不能留着，否则下次它又占着 profile。
+            # 新起的进程只是移交请求的壳，转给旧实例后自行退出；若还活着也必须杀掉，否则又占 profile。
             try:
                 proc.terminate()
                 proc.wait(timeout=5)
@@ -158,8 +141,7 @@ def start_cdp_chrome(profile_dir: str) -> tuple[Any, int]:
                 pass
             print(f"[browser] 接管已在运行的 Chrome（pid={pid}, 127.0.0.1:{old_port}）", file=sys.stderr)
             return ReusedChrome(pid, old_port), old_port
-        # 端口没起来：进程要么已经死了，要么卡在被别的会话接管。
-        # 不回收的话它会在调用方抛错后变成孤儿，占着 profile 让下一次启动必败。
+        # 端口没起来：不回收的话进程会变成孤儿，占着 profile 让下一次启动必败。
         try:
             proc.terminate()
             proc.wait(timeout=5)
@@ -207,11 +189,8 @@ def _tcp_alive(port: int) -> bool:
 def _find_profile_cdp(profile_dir: str) -> tuple[int, int] | None:
     """找出正在占用该 profile 且开着 CDP 端口的 Chrome，返回 (pid, port)。
 
-    Chrome 对 user-data-dir 有单例锁：同 profile 已有进程时，新的 chrome.exe 会把
-    启动请求移交过去后自己退出，调试端口永不监听。这种孤儿进程多数是上次崩溃
-    留下的——直接接管它，比报错或再弹一个空白窗口都好。
-
-    只在 Windows 上查（应用只发 Windows 包）；查询失败一律当作「没有」。
+    Chrome 对 user-data-dir 有单例锁：同 profile 已有进程时新 chrome.exe 会移交请求后退出、
+    端口永不监听；这种孤儿多是上次崩溃留下的，直接接管比报错好。只在 Windows 上查，失败当「没有」。
     """
     # 空路径会让 `-like '*--user-data-dir=*'` 匹配到任意 Chrome（误接管别人的浏览器）
     if not profile_dir.strip() or sys.platform != "win32":
@@ -349,11 +328,8 @@ def detect_logged_in(ctx: Any, platform: str) -> bool:
 def fetch_expectations(ctx: Any) -> list[dict[str, Any]]:
     """读取 Boss 账号里的「求职期望」职位。
 
-    **不新开页面、不发导航**：走 `ctx.request`，它复用上下文里已有的 cookie，
-    等价于「带着登录态发一次 GET」——不必去解 Chrome 的 cookie 文件，
-    浏览器本来就开着且已登录。
-
-    每项字段为 name / code / city / city_code / salary / source。
+    不新开页面不发导航：走 ctx.request（复用上下文 cookie，等价于带登录态发一次 GET）；
+    字段 name / code / city / city_code / salary / source。
     """
     if not detect_logged_in(ctx, "boss"):
         raise RuntimeError("尚未登录 Boss，请先扫码登录")
